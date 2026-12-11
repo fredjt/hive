@@ -3901,6 +3901,38 @@ class TestSSEDeltaBoundedReads:
             "sse-delta driver failed:\n" + r.stdout + "\n" + r.stderr)
         assert "all sse-delta checks passed" in r.stdout
 
+    def test_sse_backpressure_driver_passes(self):
+        """S2 (0.24): the zero-dep node driver (tests/sse_backpressure_test.js)
+        pins the slow-client contract in lib/dashboard/sse.js — a client whose
+        writes report full gets stream deltas DROPPED (its gap detection
+        resyncs) and state-class events COALESCED to ≤1 queued per class, a
+        healthy client is unaffected, 'drain' resumes full delivery, a
+        never-draining client is destroyed past SSE_SLOW_CAP heartbeat
+        writes, and heartbeats keep flowing to slow clients."""
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node unavailable — cannot run the backpressure driver")
+        r = subprocess.run(
+            [node, str(REPO / "tests" / "sse_backpressure_test.js")],
+            capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, (
+            "backpressure driver failed:\n" + r.stdout + "\n" + r.stderr)
+        assert "all backpressure checks passed" in r.stdout
+
+    def test_sse_slow_client_wiring_is_present(self):
+        """Static guard: the backpressure machinery exists in sse.js and the
+        rAF render coalescing exists in app.js — a future refactor that
+        deletes them without failing the driver still trips this."""
+        sse_src = (REPO / "lib" / "dashboard" / "sse.js").read_text()
+        assert "sseHeartbeatTick" in sse_src
+        assert "sseSlowStats" in sse_src
+        assert "SSE_SLOW_CAP" in sse_src
+        assert "sseFlushPending" in sse_src
+        app_src = (REPO / "lib" / "dashboard" / "static" / "app.js").read_text()
+        assert "scheduleStreamRender" in app_src
+        assert "__streamRenders" in app_src
+        assert "requestAnimationFrame" in app_src
+
     @staticmethod
     def _old_log_tail(text, max_lines=200):
         """The pre-0.24 /api/logs computation, verbatim: whole-file read,
