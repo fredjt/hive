@@ -3837,3 +3837,158 @@ class TestHashRoutingSpa:
     def test_hashchange_listener_installed_first(self):
         c = _spa_text()
         assert c.index("addEventListener('hashchange'") < c.rindex("checkStatus()")
+
+
+class TestSSEDeltaBoundedReads:
+    """S1 (0.24): bounded reads. The push path and the stream/log API
+    faces used to re-read the ENTIRE stream file on every watcher event
+    and every poll; the shared incremental reader in lib/dashboard/sse.js
+    makes the common case O(delta). This class pins the contract from the
+    outside: the zero-dep node driver (tests/sse_delta_test.js) exercises
+    the reader itself (boundedness, parity, truncation/replacement
+    resets, partial hold-back, log-tail golden), and the HTTP legs pin
+    the two faces the driver cannot reach through a live server —
+    /api/logs/<name> byte-identical to the old whole-file computation,
+    and /api/spawns/<id>/stream with hold-back + parse_error parity."""
+
+    @staticmethod
+    def _free_port():
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        return p
+
+    @staticmethod
+    def _start_server(company, port):
+        proc = subprocess.Popen(
+            ["node", "lib/dashboard/server.js", "--dir", str(company),
+             "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=str(REPO))
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise AssertionError("dashboard exited before ready")
+            try:
+                with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/api/status", timeout=1):
+                    return proc
+            except Exception:
+                time.sleep(0.1)
+        raise AssertionError("dashboard did not start")
+
+    @staticmethod
+    def _get_json(url):
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.loads(r.read())
+
+    def test_sse_delta_driver_passes(self):
+        """The node driver runs green: delta reads are bounded (≈ file
+        size + N×delta, NOT N×file size), incremental reads return the
+        same lines the old whole-file reader would, in-place truncation
+        (log-rotate's same-inode contract), truncate-and-regrow, and
+        file replacement all reset the cache, an unterminated trailing
+        line is held back then served exactly once, and readLogTail is
+        golden-identical to the old computation incl. a >512KB log."""
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node unavailable — cannot run the sse-delta driver")
+        r = subprocess.run(
+            [node, str(REPO / "tests" / "sse_delta_test.js")],
+            capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, (
+            "sse-delta driver failed:\n" + r.stdout + "\n" + r.stderr)
+        assert "all sse-delta checks passed" in r.stdout
+
+    @staticmethod
+    def _old_log_tail(text, max_lines=200):
+        """The pre-0.24 /api/logs computation, verbatim: whole-file read,
+        split('\\n'), tail = last 200 joined, totalLines = len(split)."""
+        lines = text.split("\n")
+        return "\n".join(lines[-max_lines:]), len(lines)
+
+    def test_api_logs_matches_whole_file_golden(self, tmp_path):
+        """GET /api/logs/<name> returns EXACTLY the old whole-file
+        computation's {content, totalLines} — on a small log, a log with
+        no trailing newline, and a synthetic 2000-line log LARGER than
+        the 512 KB window (forces the mid-line window start)."""
+        company = tmp_path / ".company"
+        logs = company / "logs"
+        logs.mkdir(parents=True)
+        cases = {
+            "small.log": "alpha\nbeta\ngamma\n",
+            "no-trailing-nl.log": "one\ntwo\nthree",
+            # 2000 lines × ~320 B ≈ 640 KB > the 512 KB window
+            "big-2000.log": "".join(
+                f"[2026-12-11T00:00:{i % 60:02d}Z] line {i:04d} "
+                + "x" * 280 + "\n"
+                for i in range(2000)),
+        }
+        for name, text in cases.items():
+            (logs / name).write_text(text, encoding="utf-8")
+        port = self._free_port()
+        proc = self._start_server(company, port)
+        try:
+            for name, text in cases.items():
+                got = self._get_json(
+                    f"http://127.0.0.1:{port}/api/logs/{name}")
+                want_content, want_total = self._old_log_tail(text)
+                assert got["file"] == name
+                assert got["content"] == want_content, (
+                    f"{name}: content differs from the whole-file golden")
+                assert got["totalLines"] == want_total, (
+                    f"{name}: totalLines {got['totalLines']} != "
+                    f"{want_total} (whole-file golden)")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+    def test_spawn_stream_face_parity_and_holdback(self, tmp_path):
+        """GET /api/spawns/<id>/stream through the live server: the wire
+        shape is unchanged ({events, next, total}; invalid JSON lines
+        become parse_error events), and the S1 hold-back is observable —
+        an unterminated trailing line is NOT served until its newline
+        lands, then exactly once."""
+        company = tmp_path / ".company"
+        streams = company / "logs" / "streams"
+        streams.mkdir(parents=True)
+        f = streams / "spawn-x.jsonl"
+        good = [json.dumps({"type": "assistant", "i": i}) for i in range(3)]
+        bad = "{not-json"
+        f.write_text("\n".join(good + [bad]) + "\n", encoding="utf-8")
+        port = self._free_port()
+        proc = self._start_server(company, port)
+        try:
+            url = f"http://127.0.0.1:{port}/api/spawns/spawn-x/stream"
+            got = self._get_json(url)
+            assert got["total"] == 4 and got["next"] == 4
+            # The face parses each line server-side — events are dicts.
+            assert got["events"][:3] == [json.loads(g) for g in good]
+            assert got["events"][3]["type"] == "parse_error"
+            assert got["events"][3]["raw"] == bad
+            # S1 hold-back: append an unterminated line — the face must
+            # NOT serve it (the old whole-file read would have emitted a
+            # parse_error for the mid-write fragment).
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write("mid-write-fragment")
+            got2 = self._get_json(url)
+            assert got2["total"] == 4, (
+                f"partial line leaked into the face: total={got2['total']}")
+            assert got2["events"] == got["events"]
+            # Complete the line → served exactly once, whole.
+            done = json.dumps({"type": "result", "i": 9})
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write("\n" + done + "\n")
+            got3 = self._get_json(url + "?from=4")
+            assert got3["total"] == 6, f"expected 6 lines, got {got3['total']}"
+            # The held-back fragment became its own line when the '\n'
+            # landed — served whole, exactly once, NOT merged with the
+            # next append; the completed line follows it.
+            assert got3["events"][0]["type"] == "parse_error"
+            assert got3["events"][0]["raw"] == "mid-write-fragment"
+            assert got3["events"][1] == json.loads(done)
+            assert got3["next"] == 6
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
