@@ -17,6 +17,13 @@
 # to their shared pip wheel cache — NO cache: a hit would turn "does
 # PyPI still serve it" into "does our cache still hold it".
 #
+# S4 (0.24) — the matrix widens to the CEILING interpreter: the push
+# line has carried 3.14 since T5 (0.22), and a schedule that only
+# re-resolves 3.13 lets the ceiling's lock rot unseen between cuts.
+# Both rows keep the SAME no-cache contract — the exception IS the
+# point (T3) — one interpreter wider; fail-fast: false so each row is
+# an independent reproducibility datum, not a dependency of the other.
+#
 # 0.14's scheduled row (the recurring 3.13 full, T2 0.14) retires with
 # the S4 split: 3.13 is now a full PUSH row (T4, this release), so the
 # recurring full-3.13 datum is already taken by every push; what the
@@ -40,15 +47,19 @@ on:
 
 jobs:
   reproducibility:
-    name: Lock re-resolve + full suite (Python 3.13, scheduled)
+    name: Lock re-resolve + full suite (Python ${{ matrix.python }}, scheduled)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.13
+      - name: Set up Python ${{ matrix.python }}
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: '${{ matrix.python }}'
 
       - name: Re-resolve the venv lock (the released Python environment)
         run: |

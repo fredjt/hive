@@ -56,6 +56,18 @@
 //                       frame produces exactly ONE render (the exposed
 //                       window.__streamRenders counter), while every
 //                       event still lands in the model (S2, 0.24).
+//   L9 rounds-drill      a DEEP-LINKED #/rounds/<rid> detail renders its
+//                       entries, survives a reload (the rehydration
+//                       contract on the rounds face), and the face's
+//                       back button returns to the list (S4, 0.24).
+//   L10 ticket-pipeline  the seeded IT-0002 ticket (10 round entries
+//                       across rounds 008/009/010) shows its Pipeline
+//                       rows in the modal — S3's face pinned in a
+//                       browser (S4, 0.24).
+//   L11 log-large-window a synthetic 250-line log deep-linked shows the
+//                       LAST 200 lines (line 50 out, line 51 in) under
+//                       the TRUE total — S1's windowed log face pinned
+//                       at scale (S4, 0.24).
 //
 // Usage:
 //   node tests/cdp_legs.js --chrome <path-to-chrome> \
@@ -378,6 +390,39 @@ async function main() {
         hist.push('---\n\n**[2026-11-04T11:' + String(Math.floor(i / 60)).padStart(2, '0') + ':' + String(i % 60).padStart(2, '0') + ':00Z] ic-engineer-history**\nHistory row ' + i + ' for the CDP chat leg — long enough to be a real transcript line.');
       }
       fs.appendFileSync(cf, (raw.endsWith('\n') ? '' : '\n') + hist.join('\n') + '\n');
+    }
+
+    // S4 (0.24): the ticket-pipeline leg's fixture. IT-0002 already
+    // carries 10 round entries across rounds 008/009/010 — the
+    // Pipeline face aggregates exactly those; the board needs the
+    // ticket ENTITY to exist so the modal opens the way an operator
+    // opens it (a card click), not through a back door.
+    {
+      const tkDir = path.join(COMPANY, 'departments', 'it', 'tickets', 'sprint-current');
+      fs.mkdirSync(tkDir, { recursive: true });
+      fs.writeFileSync(path.join(tkDir, 'IT-0002.json'), JSON.stringify({
+        id: 'IT-0002',
+        title: 'Fixture ticket with known round entries',
+        status: 'sprint-current',
+        type: 'feature',
+        priority: 'high',
+        target_department: 'it',
+        created_at: '2026-11-01T00:00:00Z',
+        comments: [],
+      }, null, 2) + '\n');
+    }
+
+    // S4 (0.24): the big-log leg's synthetic file — 250 numbered
+    // lines. The windowed read (S1) must show the LAST 200 (lines
+    // 51..250) under the true total: line 50 out of the window,
+    // line 51 in at the boundary.
+    {
+      const lines = [];
+      for (let i = 1; i <= 250; i++) {
+        lines.push('BIGFACE-LINE-' + String(i).padStart(3, '0') +
+          ' synthetic line ' + i + ' for the S1 window pin.');
+      }
+      fs.writeFileSync(path.join(COMPANY, 'logs', 'big-face.log'), lines.join('\n') + '\n');
     }
 
     // nav: a unique QUERY per leg forces a FULL load (a hash-only change
@@ -762,6 +807,85 @@ async function main() {
           }
         }
       }
+    });
+
+    // L9 — rounds-drill: the deep-linked rounds detail renders its
+    // entries, survives a reload (the rehydration contract on the
+    // rounds face), and the face's back button returns to the list.
+    await leg('rounds-drill', async () => {
+      await nav('rounds', BASE, '#/rounds/round-009');
+      await waitFor('the deep-linked round detail to render', async () => {
+        const c = await content();
+        return (c && c.indexOf('round-009') !== -1 && c.indexOf('agent-0') !== -1)
+          ? c.slice(0, 160) : null;
+      });
+      // Rehydration: a reload at the same hash stays in the detail
+      // (T4's contract, on the rounds face).
+      await cdp.send('Page.reload');
+      await waitFor('the reloaded page to rehydrate the detail', async () => {
+        const h = await cdp.eval('location.hash');
+        if (h !== '#/rounds/round-009') return null;
+        const c = await content();
+        return (c && c.indexOf('agent-0') !== -1) ? c.slice(0, 160) : null;
+      });
+      // Back navigation: the face's button returns to the list.
+      await cdp.eval(
+        "(function(){var b=[].slice.call(document.querySelectorAll('button')).filter(function(x){return x.textContent.indexOf('Back to rounds')!==-1})[0];if(!b)throw new Error('no Back button in the detail');b.click();return 1})()");
+      await waitFor('the back button to land on the rounds list', async () => {
+        const h = await cdp.eval('location.hash');
+        return (h === '#/rounds') ? h : null;
+      });
+      return 'detail → reload → back: the rounds face keeps its place';
+    });
+
+    // L10 — ticket-pipeline: S3's face in a browser. The seeded
+    // IT-0002 ticket opens its modal (card click — the operator
+    // path; a direct showTicket call is the documented fallback if
+    // the board renders no card) and the Pipeline section shows the
+    // journey: rows with round chips and the attempts summary.
+    await leg('ticket-pipeline', async () => {
+      await nav('pipeline', BASE, '#/board/it');
+      await waitFor('the seeded ticket card to render', async () => {
+        const c = await content();
+        return (c && c.indexOf('IT-0002') !== -1) ? 'card present' : null;
+      });
+      const viaCard = await cdp.eval(
+        "(function(){var c=[].slice.call(document.querySelectorAll('.ticket-card')).filter(function(x){return x.textContent.indexOf('IT-0002')!==-1})[0];if(c){c.click();return 'card'}return null})()");
+      if (!viaCard) await cdp.eval("showTicket('it','IT-0002')");
+      await waitFor('the pipeline rows to render in the modal', async () => {
+        const t = await cdp.eval(
+          "(function(){var el=document.getElementById('ticket-pipeline');return el?el.textContent:null})()");
+        if (!t) return null;
+        return (t.indexOf('10 attempts') !== -1 && t.indexOf('round-008') !== -1
+          && t.indexOf('round-010') !== -1) ? t.slice(0, 200) : null;
+      });
+      return (viaCard ? 'modal via card click' : 'modal via showTicket') +
+        ': 10 attempts across rounds 008/009/010';
+    });
+
+    // L11 — log-large-window: S1's log face at scale. The 250-line
+    // synthetic log deep-linked shows the LAST 200 lines under the
+    // TRUE total: line 250 present, line 51 present at the window
+    // boundary, line 50 absent, and the header names "250 total
+    // lines (showing last 200)". The window is asserted in ONE eval
+    // after the viewer renders, so a wrong window fails with the
+    // named boundary, not a timeout.
+    await leg('log-large-window', async () => {
+      await nav('biglog', BASE, '#/logs/big-face.log');
+      await waitFor('the big log viewer to render', async () => {
+        const t = await cdp.eval(
+          "(function(){var el=document.getElementById('log-view');return el?el.textContent:null})()");
+        return t ? 'rendered' : null;
+      });
+      const check = await cdp.eval(
+        "(function(){var el=document.getElementById('log-view');var t=el?el.textContent:'';var bad=[];" +
+        "if(t.indexOf('BIGFACE-LINE-250')===-1)bad.push('last line 250 MISSING');" +
+        "if(t.indexOf('BIGFACE-LINE-051')===-1)bad.push('window start line 51 MISSING');" +
+        "if(t.indexOf('BIGFACE-LINE-050')!==-1)bad.push('line 50 LEAKED into the window');" +
+        "if(t.indexOf('250 total lines (showing last 200)')===-1)bad.push('true total NOT named');" +
+        "return bad.length?('WINDOW WRONG: '+bad.join('; ')):'ok';})()");
+      if (check !== 'ok') throw new Error('log-large-window: ' + check);
+      return '250-line log: last 200 shown, true total named';
     });
   } finally {
     if (cdp) cdp.close();
