@@ -251,6 +251,18 @@
       "body": {
         "reports": [
           {
+            "file": "sprint-20261103T000000Z-cost-summary.md",
+            "path": "reports/sprint-reviews/sprint-20261103T000000Z-cost-summary.md",
+            "dept": "",
+            "type": "sprint-review",
+            "author": "",
+            "date": "2026-01-01T06:45:19.000Z",
+            "mtime": "2026-01-01T06:45:19.000Z",
+            "title": "Sprint cost summary — sprint-20261103T000000Z",
+            "size": 268,
+            "content": "# Sprint cost summary — sprint-20261103T000000Z\n\n| round | entries | duration_s | tokens | cost_usd |\n|---|---|---|---|---|\n| round-008 | 4 | 300 | 300 | 0.000018 |\n| round-009 | 5 | 600 | 1200 | 0.000072 |\n\n## Totals\n- rounds: 2\n- tokens: 1500\n- cost_usd: 0.000090\n"
+          },
+          {
             "file": "pricing-survey.md",
             "path": "marketing/reports/pricing-survey.md",
             "dept": "marketing",
@@ -884,7 +896,7 @@
             "ts": "2026-11-04T09:00:00Z"
           },
           "mtime_ms": 1767269625000,
-          "age_ms": 29775553881
+          "age_ms": 29843676668
         }
       }
     }
