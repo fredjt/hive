@@ -2199,6 +2199,95 @@ class TestRoundDetailLegacyArchive:
         assert "not found" in j.get("error", ""), j
 
 
+class TestReportsPanelApi:
+    """F4 (overnight run 2026-12-12): the Reports panel showed NOTHING all
+    night. /api/reports scanned research/, marketing/ and departments/**,
+    but never .company/reports/** — exactly where report-write.sh's
+    sprint-review alias, the lifecycle's vp-review block, and the
+    cost-summary/archive tools write. Sprint reviews (and any path-like
+    report routed under the reports root) must now appear, typed and
+    deduplicated."""
+
+    SERVER = REPO / "lib" / "dashboard" / "server.js"
+
+    @staticmethod
+    def _free_port():
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    def _api(self, company, path):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node unavailable — cannot run the dashboard server")
+        port = self._free_port()
+        proc = subprocess.Popen(
+            [node, str(self.SERVER), "--dir", str(company), "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.time() + 15
+            last = None
+            while time.time() < deadline:
+                try:
+                    with urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}{path}", timeout=3) as r:
+                        return json.loads(r.read().decode())
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read().decode() or "{}")
+                except Exception as e:
+                    last = e
+                    time.sleep(0.15)
+            raise AssertionError(f"dashboard never answered {path}: {last}")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def test_sprint_reviews_appear(self):
+        """The fixture company's reports/sprint-reviews/ cost summary is
+        listed, typed 'sprint-review' — the overnight run's exact miss."""
+        j = self._api(FIXTURE_COMPANY, "/api/reports")
+        assert isinstance(j, dict), j
+        paths = [r["path"] for r in j["reports"]]
+        sr = "reports/sprint-reviews/sprint-20261103T000000Z-cost-summary.md"
+        assert sr in paths, paths
+        entry = next(r for r in j["reports"] if r["path"] == sr)
+        assert entry["type"] == "sprint-review", entry
+
+    def test_path_like_reports_under_root_appear(self, tmp_path):
+        """report-write.sh path-like types (e.g. 'rd/findings') land under
+        .company/reports/<subdir>/ — the generic recursive scan must list
+        them as 'report' without double-listing the sprint-reviews subdir."""
+        comp = tmp_path / "company"
+        shutil.copytree(FIXTURE_COMPANY, comp)
+        rd = comp / "reports" / "rd"
+        rd.mkdir(parents=True)
+        (rd / "findings-q4.md").write_text("# Q4 findings\nbody\n")
+        j = self._api(comp, "/api/reports")
+        paths = [r["path"] for r in j["reports"]]
+        assert "reports/rd/findings-q4.md" in paths, paths
+        entry = next(r for r in j["reports"]
+                     if r["path"] == "reports/rd/findings-q4.md")
+        assert entry["type"] == "report", entry
+        # dedup: the sprint-review file is scanned twice (typed pass +
+        # generic recursive pass) but must appear exactly once
+        sr = "reports/sprint-reviews/sprint-20261103T000000Z-cost-summary.md"
+        assert paths.count(sr) == 1, paths
+
+    def test_existing_sources_still_listed(self):
+        """Regression guard: research/, marketing/ and dept-root reports
+        the handler already scanned keep showing up."""
+        j = self._api(FIXTURE_COMPANY, "/api/reports")
+        paths = [r["path"] for r in j["reports"]]
+        assert "marketing/reports/pricing-survey.md" in paths, paths
+        assert "departments/it/reports/incident-1.md" in paths, paths
+
+
 class TestDocTreeCounts:
     """G10: docs must not claim the pre-0.10 tree shape. The round-queue
     era's counts (~100/101 scripts, ~13k lines, ~55 tools) are gone, and
