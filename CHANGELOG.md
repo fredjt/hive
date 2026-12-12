@@ -1,3 +1,83 @@
+## 0.24.0
+
+0.24 is the bounded-read release — the dashboard's read faces are
+capped and the file tells the truth: the log tail reads a bounded
+window under a memoized count (a 4.9 MB log polled ten times: 49.2 MB
+of reads before, 10.0 MB after — steady state half a megabyte per
+poll REGARDLESS of file size), stream pushes read deltas only (~1.1 KB
+per 1 KB append), and the two lies the new legs caught on day one ship
+fixed: a 250-line log is no longer called 251 (the phantom trailing
+line), and the #/rounds deep-link no longer ping-pongs its own hash
+against the list view. Dropped stream deltas resync instead of leaving
+a permanent gap, a burst of pushes paints once per frame, and the
+ticket modal answers "who worked on this" with the round journey. CI
+scales out to meet it: the scheduled reproducibility row now covers
+the CEILING interpreter (matrix [3.13, 3.14], still cache-free), and
+the browser-leg suite grows 6 → 11.
+
+### The figures (measured, not adjectives)
+
+| Surface | 0.23 | 0.24 (measured) |
+|---|---|---|
+| Log face — 10 polls, 4.9 MB log | 49.2 MB (whole file per poll) | 10.0 MB (count memoized once + 512 KB window per poll; steady state 0.5 MB regardless of size) |
+| Stream face — 20 push reads (+1 KB/push) | whole file per push | 21.1 KB total (≈1.1 KB/push: delta + 64 B fingerprint) |
+| Scheduled coverage | the 3.13 row alone | matrix [3.13, 3.14] — floor + ceiling, cache-free; run 48920429984 green on BOTH rows (1,699 passed each) |
+| Browser legs | 6 | 11 — +gap-resync, +render-coalesce (S2); +rounds-drill, +ticket-pipeline, +log-large-window (S4) |
+
+Probes: node against the shipped tree's `sse.js` via its `readStats`
+hook, 2026-12-12.
+
+### Bounded reads (S1)
+- The log tail (`readLogTail`) counts lines in chunked passes and
+  memoizes by (ino, size); the window read is capped at 512 KB
+  and doubles only until whole lines are in hand. Same wire shape
+  ({content, totalLines}), bounded I/O.
+- The stream face reads deltas through an offset cache with a 64-byte
+  head fingerprint — a push costs the appended bytes, not the file.
+- The phantom trailing line is gone: a file ending in '\n' splits with
+  an empty part that is NOT a line — the count and the window dropped
+  it (the pre-0.24 golden called a 250-line log 251 and showed 199
+  real lines under a "last 200" header; the golden now pins the file
+  truth — both consumers, python and node).
+
+### Stream reliability (S2)
+- A DROPPED stream delta (client cursor behind the server's) triggers
+  the wire resync: the viewer refetches from its own cursor until the
+  count climbs to the file truth — no permanent gap (leg: gap-resync).
+- rAF coalescing: N pushes inside one animation frame → ONE render
+  (the exposed window.__streamRenders counter); every event still
+  lands in the model (leg: render-coalesce).
+- Deep-link identity: a reload at #/logs/<file>, #/github, or
+  #/rounds/<rid> stays on that face; writeHash no-ops on a matching
+  hash, so no view rewrites its own anchor.
+
+### The ticket journey (S3)
+- The ticket modal gains a Pipeline section: the ticket's round
+  entries as rows with round chips and the attempts summary ("10
+  attempts · final: …") — "who worked on this" answered from the
+  rounds data alone. No new nav item; the rounds face drills per
+  ticket (leg: ticket-pipeline, via the card click).
+
+### CI scale-out (S4)
+- scheduled.yml: the matrix is [3.13, 3.14] — the ceiling interpreter
+  re-resolves the lock weekly alongside the floor, same cache-free
+  T3 contract. The row's pytest now carries the push rows' <9.2 cap
+  (9.2.0 breaks loadgroup distribution, upstream #15303 — the uncapped
+  line drew exactly that flake on 2026-12-07, run 47857989879).
+- Legs 6 → 11: rounds-drill (deep-linked detail → reload → back),
+  ticket-pipeline (the modal face in a browser), log-large-window (a
+  250-line log: the last 200 under the TRUE total).
+- The adaptive-workers proof reads PYTEST_XDIST_WORKER from inside
+  the run: xdist 3.9.0 moved the 'created: N/N workers' header behind
+  no_header/tty gating, and the old regex went blind on a healthy
+  distributed run — the first widened dispatch was red on every row
+  for that marker alone (the mechanism set np=22/tx=22×popen under
+  3.9.0; probed on both 3.8.0 and 3.9.0).
+- The lies the new legs caught ship fixed here: the rounds deep-link
+  hash ping-pong (routing ran showRounds, which overwrote the rid —
+  a #/rounds/<rid> deep link now goes straight to the detail) and the
+  log-tail phantom line (above).
+
 ## 0.23.0
 
 0.23 is the division-of-labor release — the runner dispatches on
