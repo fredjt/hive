@@ -60,14 +60,21 @@ def _spawn_agent(tmp_path, identity, strip=(), home=None):
     from the caller's env first (guard-case support); `home` overrides
     HOME (the guard case fakes the default install location under it)."""
     server = HTTPServer(("127.0.0.1", 0), _ResolvingLLM)
-    env_out = tmp_path / "agent-env.txt"
-    _ResolvingLLM.env_out = env_out
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     try:
         project = tmp_path / "proj"
         company = project / ".company"
         company.mkdir(parents=True)
+        env_out = project / "agent-env.txt"
+        _ResolvingLLM.env_out = env_out
+        # The env dump must land INSIDE the agent's working directory
+        # (project). F2's install protection (2026-12-12) refuses write
+        # targets under the install root that are not inside the cwd —
+        # and here the install root IS the repo, with pytest's tmp under
+        # it, so a tmp_path-level target reads as install tampering and
+        # gets blocked. Writing in the working tree is the carved-out,
+        # legitimate case.
         base_env = {k: v for k, v in os.environ.items() if k not in strip}
         base_env.update({
             "HIVE_API_BASE": f"http://127.0.0.1:{server.server_address[1]}",
