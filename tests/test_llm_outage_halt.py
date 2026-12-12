@@ -340,3 +340,32 @@ class TestLLMOutageHalt:
             mcp_stop()
             stub.stop()
             dash_listener.close()
+
+
+class TestDoerStageOutageWiring:
+    """F10 (overnight run 2026-12-12): the A2 breaker only counted planning
+    (ceo-plan/vp-plan) and release-verify spawns. That run's LLM outage hit
+    the doer stages, so nothing incremented the counter — tickets bounced
+    and iterated against a dead endpoint while the company kept "working"
+    instead of halting with an incident. Static guard: every agent-spawn.sh
+    invocation in sprint-lifecycle.sh reports its failure to the breaker."""
+
+    SRC = (REPO / "lib" / "tools" / "sprint-lifecycle.sh").read_text()
+
+    def test_every_spawn_site_reports_failures_to_the_breaker(self):
+        spawns = self.SRC.count('bash "$SKILL_DIR/lib/core/agent-spawn.sh"')
+        reports = sum(
+            1 for line in self.SRC.splitlines()
+            if line.strip().startswith("llm_outage_note_failure ")
+        )
+        assert spawns >= 9, "expected the known spawn sites; layout changed?"
+        assert reports == spawns, (
+            f"{spawns} spawn sites but {reports} breaker reports — a new "
+            "spawn must call llm_outage_note_failure in its failure path "
+            "(F10)")
+
+    def test_doer_and_review_stages_are_named(self):
+        for stage in ("tdd-red", "tdd-green", "verify", "deliverable-doer",
+                      "verify-deliverable", "vp-review"):
+            assert f'llm_outage_note_failure "$LOG_TO" "{stage}"' in self.SRC, (
+                f"stage {stage} does not report LLM outages (F10)")

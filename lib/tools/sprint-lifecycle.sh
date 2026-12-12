@@ -51,8 +51,8 @@ HIVE_SPRINT_MAX_ACTIVE_TICKETS="${HIVE_SPRINT_MAX_ACTIVE_TICKETS:-5}"
 # run the wait fast, same convention as HIVE_HEALTH_INTERVAL).
 IDLE_POLL_INTERVAL="${HIVE_IDLE_POLL_INTERVAL:-30}"
 
-# A2: the LLM-outage circuit breaker. A planning/release-verify spawn that
-# dies because the endpoint did not answer bumps a persisted counter; at
+# A2: the LLM-outage circuit breaker. Any spawn that dies because the
+# endpoint did not answer bumps a persisted counter; at
 # the threshold the runner HALTS with escalation instead of spinning empty
 # sprints. Env-overridable so tests can trip the halt fast (same convention
 # as HIVE_IDLE_POLL_INTERVAL).
@@ -274,8 +274,10 @@ enter_idle_if_no_work() {
 # the endpoint cannot answer (the 0.9.0 B.4 fail-fast), but the lifecycle
 # used to ignore the exit codes and "complete" the sprint anyway — 14 dead
 # spawns per sprint, a failed unversioned release, nothing escalated. Now
-# every planning spawn (ceo-plan, vp-plan) and release-verify spawn that
-# fails llm-unavailable increments a persisted counter under .company/status/
+# every spawn that fails llm-unavailable increments a persisted counter
+# under .company/status/ — planning (ceo-plan, vp-plan), the doer and
+# verify stages (F10, overnight run 2026-12-12: that run's outage hit the
+# doer stages and the breaker never counted it), and release-verify;
 # (the existing health-status-dir pattern); any successful planning spawn
 # resets it to zero. At LLM_OUTAGE_LIMIT the runner HALTS: an incident in
 # chat/incidents.md names the error, the endpoint and the sprint; the
@@ -891,6 +893,13 @@ After committing the failing test, EXIT. The engineer will run next.$FRESH_HINT"
     round_entry "tdd-red" "ic-tester" "$dept" "IC-Tester" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
 
     if [ $EC -ne 0 ]; then
+      # F10 (overnight run 2026-12-12): the breaker only counted plan and
+      # release-verify spawns, so an outage during the doer stages never
+      # tripped it — tickets bounced/iterated against a dead endpoint
+      # instead of the runner halting and escalating. Every spawn failure
+      # branch now reports (note_failure counts ONLY a last-line
+      # llm-unavailable, so generic failures never reach the counter).
+      llm_outage_note_failure "$LOG_TO" "tdd-red" "$EC"
       TESTER_ITER=$((TESTER_ITER + 1))
       log "$log_prefix: tester failed (exit=$EC); iteration $TESTER_ITER/$MAX_TESTER_ITER"
       continue
@@ -1051,6 +1060,7 @@ After exit 0, this script will:
   round_entry "tdd-green" "$AGENT" "$dept" "IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
+    llm_outage_note_failure "$LOG_TO" "tdd-green" "$EC"  # F10
     log "$log_prefix: engineer failed (exit=$EC), bouncing to in-progress"
     scripted_move "$dept" "$ticket" in-progress "Engineer failed (exit=$EC)"
     return 1
@@ -1222,6 +1232,7 @@ After approve or bounce, EXIT. This script handles the status move."
   round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
+    llm_outage_note_failure "$LOG_TO" "verify" "$EC"  # F10
     log "$log_prefix: verifier failed (exit=$EC), bouncing to in-progress"
     # Move FIRST, then write the counter: the ticket is still in in-review
     # here, so $TFILE (the in-progress path) does not exist yet. Writing
@@ -1344,6 +1355,7 @@ This script moves the ticket to in-review."
   round_entry "$(ss_get_stage)" "ic-admin" "$dept" "IC-Admin" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
+    llm_outage_note_failure "$LOG_TO" "deliverable-doer" "$EC"  # F10
     log "$log_prefix: ic-admin failed (exit=$EC), bouncing to in-progress"
     scripted_move "$dept" "$ticket" in-progress "ic-admin failed (exit=$EC)"
     hs jq "$(hs_rel "$TFILE")" '.bounce_count = ((.bounce_count // 0) + 1)' >/dev/null \
@@ -1444,6 +1456,7 @@ After approve or bounce, EXIT. This script handles the status move."
   round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
+    llm_outage_note_failure "$LOG_TO" "verify-deliverable" "$EC"  # F10
     log "$log_prefix: verifier failed (exit=$EC), bouncing to in-progress"
     scripted_move "$dept" "$ticket" in-progress "Verifier failed (exit=$EC)"
     hs jq "$(hs_rel "$TFILE")" '.bounce_count = ((.bounce_count // 0) + 1)' >/dev/null \
@@ -1861,7 +1874,10 @@ After writing, EXIT."
     9<&- >> "$LOG_TO" 2>&1 || VP_RC=$?
   round_entry "vp-review" "$agent" "$dept" "VP" "" \
     "$([ "$VP_RC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
-  [ "$VP_RC" -eq 0 ] || log "  VP $dept review failed"
+  if [ "$VP_RC" -ne 0 ]; then
+    llm_outage_note_failure "$LOG_TO" "vp-review" "$VP_RC"  # F10
+    log "  VP $dept review failed"
+  fi
 done
 
 log "vp-review complete"
