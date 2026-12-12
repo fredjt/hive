@@ -303,6 +303,11 @@ class TestScratchSnowballGuard:
         # 0.21: the SPA record server's stub gh — one dir per process,
         # never per test (module-scoped cache in _gh_stub_dir).
         ("test_spa_smoke.py", "tempfile.mkdtemp(prefix=\"hive-spa-gh-\")"),
+        # F2: the install-policy tests exercise UNQUOTED redirect targets;
+        # _write_targets stops at the first space, so the fixture dir must
+        # be space-free — pytest's tmp_path is not on hosts whose TMPDIR
+        # sits under a path with spaces. Cleaned up in fixture teardown.
+        ("test_install_protection.py", 'mkdtemp(prefix="hive-f2-"'),
     }
 
     def test_no_new_per_test_mktemp_sites(self):
@@ -322,7 +327,7 @@ class TestScratchSnowballGuard:
             "new mktemp call sites — per-test mktemp litter snowballs "
             "the scratch (T4). Use the tmp_path fixture, or extend "
             "PINNED_SITES with a deliberate reason:\n"
-            + "\n".join(f"  {k}: {v}" for k, v in sorted(unknown)))
+            + "\n".join(f"  {k}: {v}" for k, v in sorted(unknown.items())))
 
 
 class TestXdistGroupContract:

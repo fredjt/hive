@@ -58,6 +58,15 @@ def company(tmp_path, monkeypatch):
     (cd / "tickets" / "T-0001.json").write_text('{"id": "T-0001"}\n')
     (cd / "roster.json").write_text("{}\n")
     monkeypatch.setenv("COMPANY_DIR", str(cd))
+    # F2: pin HIVE_INSTALL_DIR to a fake install that does NOT overlap
+    # tmp_path — other test files leak the real repo root into
+    # os.environ via conftest, and this repo checkout lives under a
+    # directory tree that would then count as "inside the install",
+    # blocking every legitimate write the tests make.
+    fake_install = tmp_path / "fake-install"
+    (fake_install / "lib" / "tools").mkdir(parents=True)
+    monkeypatch.setenv("HIVE_INSTALL_DIR", str(fake_install))
+    monkeypatch.delenv("HIVE_ROOT", raising=False)
     return str(cd)
 
 
@@ -284,11 +293,23 @@ def test_e2e_sandbox_attacks_blocked_and_flagged(tmp_path):
         assert not (cd / "state2.json").exists()
         final = events[-1]
         assert final["type"] == "result"
-        assert final.get("is_error") is True, \
-            f"spawn result not flagged: {final}"
+        # F1 (overnight run 2026-12-12): the BLOCKS are the security
+        # contract — recorded in the stream events above, counted here,
+        # and nothing landed on disk. The VERDICT is no longer poisoned
+        # by them: the agent was told why each command was refused,
+        # adapted, and finished — a completed run exits 0 even when it
+        # probed the sandbox. (The old contract — any block fails the
+        # run — is what bounced ~30 finished tickets overnight; the
+        # verdict semantics are pinned by tests/test_harness_verdict.py.)
         assert final.get("sandbox_blocked", 0) >= 2, \
             f"spawn result missing the block count: {final}"
-        assert r.returncode != 0, "harness must exit non-zero on sandbox blocks"
+        assert "blocked" in final.get("result", ""), \
+            f"result text must report the sandbox blocks: {final}"
+        assert final.get("is_error") is False, \
+            f"blocked probes alone must not fail a completed run: {final}"
+        assert final.get("subtype") == "final", final
+        assert r.returncode == 0, \
+            "a completed run with communicated blocks must exit 0 (F1)"
     finally:
         llm.shutdown()
         llm.server_close()

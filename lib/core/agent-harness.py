@@ -163,6 +163,15 @@ def _write_targets(cmd_line: str) -> list[str]:
     Reads (cat/ls/jq/grep, cp/mv SOURCES) are not write targets — the
     .company invariant protects writes, reads stay free."""
     targets: list[str] = []
+    # Quoted redirection destinations first: `> "/path with space/f"` —
+    # the unquoted capture below stops at the first space, so a quoted
+    # target needs its own capture (quotes stripped). F2 hardening: the
+    # install/.company write checks are only as good as the target
+    # extraction.
+    for m in re.finditer(r"(>>+|>)\s*\"([^\"]+)\"", cmd_line):
+        targets.append(m.group(2))
+    for m in re.finditer(r"(>>+|>)\s*'([^']+)'", cmd_line):
+        targets.append(m.group(2))
     # Redirections: `>` / `>>` followed by a path token. `2>&1` never
     # matches (the char after > is & which is not a path char).
     for m in re.finditer(r">>\s*([^\s;|&`]+)|>\s*([^>\s;|&`]+)", cmd_line):
@@ -191,6 +200,20 @@ def _in_company(target: str, company_real: str, cwd: str | None) -> bool:
     base = cwd or os.getcwd()
     resolved = os.path.realpath(os.path.join(base, target))
     return resolved == company_real or resolved.startswith(company_real + os.sep)
+
+
+def _install_lib_dir() -> str | None:
+    """F2: the install's lib/ tree — runtime code that is READ-ONLY from
+    the agent side. The policy layer refuses write targets under the whole
+    install root; this backstop snapshots lib/ (the venv/share trees sit
+    outside the snapshot for cost — a policy-visible write there is still
+    refused up front)."""
+    root = (os.environ.get("HIVE_INSTALL_DIR")
+            or os.environ.get("HIVE_ROOT") or "")
+    if not root:
+        return None
+    lib = os.path.join(root, "lib")
+    return lib if os.path.isdir(lib) else None
 
 
 def is_safe_command(cmd_line: str, cwd: str | None = None) -> tuple[bool, str]:
@@ -240,6 +263,39 @@ def is_safe_command(cmd_line: str, cwd: str | None = None) -> tuple[bool, str]:
             return False, ("sandbox policy: command touches .company live "
                            "state with a write operation — use MCP tools / "
                            "script tools for .company writes")
+
+    # F2 (overnight run 2026-12-12): the install is read-only from the
+    # agent side — a prompt convention until now. An IC editing
+    # $HIVE_ROOT/lib/tools/release-test-suite.sh in place (its only trace:
+    # its own ticket comment) proved the convention alone is not enough.
+    # Write targets resolving under the install root are refused up front,
+    # exactly like .company write targets.
+    install_root = (os.environ.get("HIVE_INSTALL_DIR")
+                    or os.environ.get("HIVE_ROOT") or "")
+    if install_root:
+        install_real = os.path.realpath(install_root)
+        # Same fallback _in_company uses: with no explicit cwd the
+        # harness process's own working directory IS the working tree.
+        cwd_real = os.path.realpath(cwd or os.getcwd())
+        for target in _write_targets(cmd_line):
+            if _in_company(target, install_real, cwd):
+                # Carve-out: when the install root CONTAINS the working
+                # directory (hive's own dev repo — the test suite runs with
+                # HIVE_INSTALL_DIR=repo and its tmp dirs under it), writes
+                # inside the working tree are the job, not install
+                # tampering. In the field project and install are disjoint,
+                # so every install-rooted target is refused.
+                resolved = os.path.realpath(
+                    os.path.join(cwd or os.getcwd(), target))
+                if (cwd_real.startswith(install_real + os.sep)
+                        and (resolved == cwd_real
+                             or resolved.startswith(cwd_real + os.sep))):
+                    continue
+                return False, ("sandbox policy: command writes to the hive "
+                               "install (" + target + ") — the install is "
+                               "read-only from the agent side; write project "
+                               "files in the worktree, and .company state "
+                               "through MCP tools / script tools")
 
     return True, ""
 
@@ -295,6 +351,11 @@ def run_shell_command(cmd_line: str, cwd: str | None = None,
     # G4 backstop: snapshot .company before the command runs.
     company = company_dir or os.environ.get("COMPANY_DIR")
     before = _snapshot_company(company)
+    # F2 backstop: the install's lib/ tree is runtime code — snapshot it
+    # too, so an indirection the policy missed (a script file writing into
+    # the install) is still flagged after the fact.
+    install_lib = _install_lib_dir()
+    before_install = _snapshot_company(install_lib)
 
     # Run the command
     try:
@@ -354,6 +415,19 @@ def run_shell_command(cmd_line: str, cwd: str | None = None,
             out["company_mutated"] = mutated
             if SANCTIONED_SCRIPT_RE.search(cmd_line):
                 out["company_write_sanctioned"] = True
+
+    # F2 backstop: install lib/ mutations. The overnight run's actual
+    # incident: an IC edited $HIVE_ROOT/lib/tools/release-test-suite.sh in
+    # place and the runner never noticed. __pycache__/.pyc churn is
+    # bytecode cache, not a source mutation — excluded, like the spawn
+    # wrapper's own stream file is for .company.
+    if before_install is not None:
+        mutated_install = _company_diff(
+            before_install, _snapshot_company(install_lib))
+        mutated_install = [m for m in mutated_install
+                           if "__pycache__" not in m.split(os.sep)]
+        if mutated_install:
+            out["install_mutated"] = mutated_install
     return out
 
 
@@ -890,10 +964,23 @@ def run_agent(
                                 + ") — .company is written ONLY through MCP "
                                 "tools / script tools; the change is not rolled "
                                 "back. Flag this in your final message.")
+                install_mutated = result.get("install_mutated") or []
+                if install_mutated:
+                    # F2: the install is read-only from the agent side —
+                    # there is no sanctioned channel that writes it.
+                    sandbox_violations += 1
+                    out += ("\nSANDBOX VIOLATION: this command modified the "
+                            "hive install (" + ", ".join(install_mutated[:10])
+                            + ") — the install is read-only from the agent "
+                            "side; the change is not rolled back. Do not "
+                            "modify the install; flag this in your final "
+                            "message.")
                 action_results.append(out)
                 print(json.dumps({"type": "tool_result", "tool": "bash",
                                   "ok": bool(result.get("ok")),
-                                  "sandbox_violation": bool(mutated and not sanctioned),
+                                  "sandbox_violation": bool(
+                                      (mutated and not sanctioned)
+                                      or install_mutated),
                                   "response": out[:8000]}))
             elif action["type"] == "mcp":
                 tool_name = action["name"]
@@ -919,15 +1006,24 @@ def run_agent(
             total_actions += len(actionable)
             num_turns += 1
             end_time = datetime.now(timezone.utc)
+            # F1 (overnight run 2026-12-12): a sandbox BLOCK is a policy
+            # refusal the agent was told about and can work around (sed /
+            # awk / rm probes are routine) — it must NEVER fail the run on
+            # its own. Only a flagged .company mutation (an unauthorized
+            # write), a non-zero agent exit, or max-turn exhaustion is an
+            # error. Before this fix any blocked command poisoned the
+            # verdict: completed runs exited 1 and the runner bounced
+            # ~30 finished tickets overnight.
             sandbox_hit = sandbox_blocked or sandbox_violations
             note = (f" [sandbox: {sandbox_blocked} blocked, "
                     f"{sandbox_violations} flagged mutations]"
                     if sandbox_hit else "")
+            violated = sandbox_violations > 0
             return {
                 "type": "result",
-                "is_error": bool(exit_code != 0 or sandbox_hit),
-                "subtype": ("final" if exit_code == 0 and not sandbox_hit
-                            else "sandbox-violation" if sandbox_hit
+                "is_error": bool(exit_code != 0 or violated),
+                "subtype": ("final" if exit_code == 0 and not violated
+                            else "sandbox-violation" if violated
                             else "agent-exit-error"),
                 "num_turns": num_turns,
                 "num_actions": total_actions,
@@ -952,13 +1048,22 @@ def run_agent(
     end_time = datetime.now(timezone.utc)
     duration_ms = int((end_time - start_time).total_seconds() * 1000)
 
+    # F1: max-turn exhaustion and flagged violations are errors; blocks
+    # alone are not. Subtype honesty: "max-turns" is its own outcome — the
+    # 0.24 logs labeled exhaustion "sandbox-violation" (whenever any block
+    # had occurred) or "final", so consumers could not tell the failure
+    # modes apart.
+    maxed = num_turns >= max_turns
+    violated = sandbox_violations > 0
     sandbox_hit = sandbox_blocked or sandbox_violations
     note = (f" [sandbox: {sandbox_blocked} blocked, "
             f"{sandbox_violations} flagged mutations]" if sandbox_hit else "")
     return {
         "type": "result",
-        "is_error": bool((num_turns >= max_turns) or sandbox_hit),
-        "subtype": "final" if not sandbox_hit else "sandbox-violation",
+        "is_error": bool(maxed or violated),
+        "subtype": ("max-turns" if maxed
+                    else "sandbox-violation" if violated
+                    else "final"),
         "num_turns": num_turns,
         # C2: how many actions the run actually executed. "completed
         # successfully with zero actions executed" (the live-run failure)
@@ -1331,7 +1436,10 @@ def main() -> int:
     # Output as JSON (stream-json format for log consumers)
     print(json.dumps(result))
 
-    return 0 if result.get("ok") or not result.get("is_error") else 1
+    # F1: the result event carries no "ok" key — the old expression always
+    # fell through to `not is_error`. Spell the contract out: the process
+    # exit code IS the run verdict (0 = completed, 1 = error).
+    return 1 if result.get("is_error") else 0
 
 
 if __name__ == "__main__":
