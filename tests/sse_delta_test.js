@@ -17,9 +17,10 @@
 //   4. REPLACEMENT: a new inode at the same path resets the cache.
 //   5. PARTIAL HOLD-BACK: an unterminated trailing line is NOT served
 //      until its newline lands — then served exactly once, whole.
-//   6. LOG-TAIL GOLDEN: readLogTail(file, 200) is deep-equal to the old
-//      computation (split('\n') → slice(-200) → join('\n'), totalLines =
-//      split length) on empty, small, no-trailing-newline, and a
+//   6. LOG-TAIL GOLDEN: readLogTail(file, 200) is deep-equal to the
+//      true-tail computation (split('\n') → drop the trailing-newline
+//      phantom → slice(-200) → join('\n'), totalLines = real line
+//      count; S4 0.24) on empty, small, no-trailing-newline, and a
 //      2000-line log LARGER than the 512 KB window (forces the
 //      mid-line window start + doubling path).
 //
@@ -51,6 +52,11 @@ function oldReadLines(file) {
 function oldLogTail(file, maxLines) {
   const content = fs.readFileSync(file, 'utf8');
   const lines = content.split('\n');
+  // S4 (0.24): the golden counts REAL lines — a trailing newline
+  // terminates the last line and adds no phantom empty one (the
+  // pre-0.24 len(split) called a 250-line log 251, and an empty file
+  // 1 line).
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
   return { content: lines.slice(-maxLines).join('\n'), totalLines: lines.length };
 }
 
@@ -147,7 +153,7 @@ try {
   });
 
   // 6. readLogTail golden vs the old whole-file computation ------------------
-  check('readLogTail is golden-identical to the old computation', () => {
+  check('readLogTail is golden-identical to the true-tail computation', () => {
     const fe = path.join(tmp, 'empty.log');
     fs.writeFileSync(fe, '');
     const fsmall = path.join(tmp, 'small.log');

@@ -4039,17 +4039,24 @@ class TestSSEDeltaBoundedReads:
         assert "requestAnimationFrame" in app_src
 
     @staticmethod
-    def _old_log_tail(text, max_lines=200):
-        """The pre-0.24 /api/logs computation, verbatim: whole-file read,
-        split('\\n'), tail = last 200 joined, totalLines = len(split)."""
+    def _true_log_tail(text, max_lines=200):
+        """The post-S4 /api/logs computation: the window and the total
+        count REAL lines — a trailing newline terminates the last line
+        and adds no phantom empty one. The pre-0.24 whole-file golden
+        (split('\\n'), len(split)) called a 250-line log 251 and showed
+        199 real lines under a "last 200" header; S4 (0.24) pins the
+        face to the file truth instead — the leg's "correct total"."""
         lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
         return "\n".join(lines[-max_lines:]), len(lines)
 
     def test_api_logs_matches_whole_file_golden(self, tmp_path):
-        """GET /api/logs/<name> returns EXACTLY the old whole-file
-        computation's {content, totalLines} — on a small log, a log with
-        no trailing newline, and a synthetic 2000-line log LARGER than
-        the 512 KB window (forces the mid-line window start)."""
+        """GET /api/logs/<name> returns the true-tail computation's
+        {content, totalLines} — on a small log, a log with no trailing
+        newline, and a synthetic 2000-line log LARGER than the 512 KB
+        window (forces the mid-line window start). The oracle counts
+        REAL lines (S4, 0.24)."""
         company = tmp_path / ".company"
         logs = company / "logs"
         logs.mkdir(parents=True)
@@ -4070,7 +4077,7 @@ class TestSSEDeltaBoundedReads:
             for name, text in cases.items():
                 got = self._get_json(
                     f"http://127.0.0.1:{port}/api/logs/{name}")
-                want_content, want_total = self._old_log_tail(text)
+                want_content, want_total = self._true_log_tail(text)
                 assert got["file"] == name
                 assert got["content"] == want_content, (
                     f"{name}: content differs from the whole-file golden")
