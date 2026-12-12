@@ -1492,14 +1492,43 @@ log "starting sprint lifecycle (project=$PROJECT_ROOT)"
 # re-running planning. Re-planning a live sprint double-spends the CEO +
 # every VP and risks duplicate ticket filings.
 START_STAGE=$(ss_get_stage)
-if [ "$START_STAGE" = "ceo-plan" ]; then
-  run_ceo_plan
-  run_vp_plan
-  run_sprint_fill
-  ss_set_stage tdd-red
-else
-  log "stage=$START_STAGE — sprint already planned; resuming at the ticket loop (no re-planning)"
-fi
+case "$START_STAGE" in
+  ceo-plan)
+    run_ceo_plan
+    run_vp_plan
+    run_sprint_fill
+    ss_set_stage tdd-red
+    ;;
+  vp-plan)
+    # F9 (overnight run 2026-12-12): the halt landed INSIDE vp-plan — the
+    # CEO direction exists, but the VP plans never completed and
+    # sprint-fill never ran. The old resume skipped straight to the ticket
+    # loop ("sprint already planned" was a lie — only the CEO plan had
+    # run) and burned a whole sprint with zero tickets. Re-run the VP
+    # plans (a VP reads its existing backlog first and refines rather
+    # than duplicates) and then fill.
+    log "stage=vp-plan — planning incomplete; re-running VP plans + sprint-fill"
+    run_vp_plan
+    run_sprint_fill
+    ss_set_stage tdd-red
+    ;;
+  ceo-bugfix-plan)
+    # Same class of gap inside the bugfix cycle: both bugfix plans
+    # re-run (mirrors the inline cycle at the release-retry sites).
+    log "stage=$START_STAGE — bugfix planning incomplete; re-running it"
+    run_ceo_plan ceo-bugfix-plan
+    run_vp_plan vp-bugfix-plan
+    ss_set_stage tdd-red
+    ;;
+  vp-bugfix-plan)
+    log "stage=$START_STAGE — bugfix VP planning incomplete; re-running it"
+    run_vp_plan vp-bugfix-plan
+    ss_set_stage tdd-red
+    ;;
+  *)
+    log "stage=$START_STAGE — sprint already planned; resuming at the ticket loop (no re-planning)"
+    ;;
+esac
 
 round_ensure
 log "entering ticket processing loop"

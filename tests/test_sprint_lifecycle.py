@@ -1137,6 +1137,64 @@ def test_relance_on_planned_sprint_skips_planning(tmp_path):
     assert h.sprint_archive.exists()
 
 
+def test_relance_at_vp_plan_replans_not_skips(tmp_path):
+    """F9 (overnight run 2026-12-12): the halt landed INSIDE vp-plan —
+    the CEO direction exists, but the VP plans never completed and
+    sprint-fill never ran. The old resume skipped straight to the ticket
+    loop (\"sprint already planned\" was a lie — only the CEO plan had
+    run) and burned a whole sprint with zero tickets. A relaunch at
+    stage=vp-plan must re-run the VP plans and the fill, but NOT the CEO
+    plan (the direction already exists)."""
+    h = LifecycleHarness(tmp_path, mode="noop")
+    _seed_ticket(h)
+    _seed_current_state(h, retries=0)
+    f = h.project / ".company" / "sprints" / "current.json"
+    state = json.loads(f.read_text())
+    state["stage"] = "vp-plan"
+    f.write_text(json.dumps(state, indent=2))
+
+    r = h.run(timeout=240)
+    assert r.returncode == 0, r.stderr
+    assert "re-running VP plans" in r.stderr, r.stderr[-2000:]
+    spawns = h.spawn_blocks()
+    vp_plan = [a for a, s, _ in spawns if s == "vp-plan"]
+    assert vp_plan, f"VP plans did not re-run on vp-plan relaunch: {spawns}"
+    assert not any(a == "ceo" for a, _, _ in spawns), (
+        "CEO re-planned on a vp-plan relaunch — the direction exists")
+
+
+def test_relance_at_bugfix_plans_replans(tmp_path):
+    """F9 companion: the same gap inside the bugfix cycle — a halt at
+    ceo-bugfix-plan / vp-bugfix-plan must re-run the missing planning
+    instead of skipping to the ticket loop with no bugfix tickets filed."""
+    for stage in ("ceo-bugfix-plan", "vp-bugfix-plan"):
+        h = LifecycleHarness(tmp_path / stage, mode="noop")
+        _seed_ticket(h)
+        _seed_current_state(h, retries=0)
+        f = h.project / ".company" / "sprints" / "current.json"
+        state = json.loads(f.read_text())
+        state["stage"] = stage
+        f.write_text(json.dumps(state, indent=2))
+
+        r = h.run(timeout=240)
+        assert r.returncode == 0, r.stderr
+        assert "planning incomplete; re-running it" in r.stderr, (
+            f"{stage}: {r.stderr[-2000:]}")
+        spawns = h.spawn_blocks()
+        by_agent = {}
+        for a, s, _ in spawns:
+            by_agent.setdefault(a, []).append(s)
+        if stage == "ceo-bugfix-plan":
+            assert by_agent.get("ceo", ["?"])[0] == "ceo-bugfix-plan", (
+                by_agent.get("ceo"))
+        else:
+            assert not any(a == "ceo" for a, _, _ in spawns), (
+                "CEO re-planned on a vp-bugfix-plan relaunch")
+        vp_stages = [s for a, s, _ in spawns if a.startswith("vp-")]
+        assert "vp-bugfix-plan" in vp_stages, (
+            f"{stage}: VP bugfix planning did not re-run: {spawns}")
+
+
 # ── W5 (0.23): the managers' goal reaches the implementer ──────────
 
 def _seed_direction(h, depts):
