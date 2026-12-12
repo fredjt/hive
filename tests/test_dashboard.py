@@ -364,6 +364,19 @@ class TestEmbeddedSpaScript:
             "script does not define (ReferenceError on click): %s" % missing
         )
 
+    def test_ticket_modal_pipeline_section_is_delivered(self, delivered_script):
+        node, path, _ = delivered_script
+        js = path.read_text()
+        # S3 (0.24): the ticket modal gains a Pipeline section — it calls
+        # the by-ticket endpoint, renders entries with the summary line,
+        # and names the empty fact in house style ("no round entries for
+        # this ticket yet").
+        assert 'id="ticket-pipeline"' in js
+        assert "rounds/by-ticket/" in js
+        assert "No round entries for this ticket yet" in js
+        assert "async function refreshTicketPipeline" in js
+
+
 class TestDashboardTemplates:
     """Test dashboard HTML templates if any exist."""
 
@@ -1991,6 +2004,98 @@ class TestRoundsCostApi:
             assert r["cost_usd"] == 0
         assert j["totals"] == {"calls": 0, "tokens": 0, "cost_usd": 0}
 
+
+
+class TestRoundsByTicketApi:
+    """S3 (0.24): GET /api/rounds/by-ticket/<TID> — a ticket's round
+    journey from current-round.json + history/*.json: chronological
+    entries, a summary (attempts, final status), and the rounds
+    family's tolerance — a missing rounds dir or a corrupt file yields
+    an empty list with a named note, never a 500. Read-only: the call
+    writes nothing."""
+
+    SERVER = REPO / "lib" / "dashboard" / "server.js"
+
+    @staticmethod
+    def _free_port():
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    @staticmethod
+    def _get(url, timeout=15):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(url, timeout=3) as r:
+                    return json.loads(r.read().decode())
+            except Exception as e:  # server not up yet — keep polling
+                last = e
+                time.sleep(0.15)
+        raise AssertionError(f"dashboard never answered {url}: {last}")
+
+    def _api(self, company, path):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node unavailable — cannot run the dashboard server")
+        port = self._free_port()
+        proc = subprocess.Popen(
+            [node, str(self.SERVER), "--dir", str(company), "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            return self._get(f"http://127.0.0.1:{port}{path}")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def test_fixture_ticket_entries_filtered_chronological_summary(self):
+        j = self._api(FIXTURE_COMPANY, "/api/rounds/by-ticket/IT-0002")
+        assert j["ticket"] == "IT-0002"
+        assert j["entries"], "the fixture company has IT-0002 round entries"
+        assert all(e["ticket"] == "IT-0002" for e in j["entries"])
+        # chronological: started_at non-decreasing across current+history
+        ts = [e["started_at"] for e in j["entries"]]
+        assert ts == sorted(ts), ts
+        # every entry carries the spec fields (None where the source lacks one)
+        for e in j["entries"]:
+            for k in ("kind", "agent", "dept", "role", "status", "started_at",
+                      "ended_at", "duration_s", "skip_reason"):
+                assert k in e, (k, e)
+        # summary: attempts = entry count; final = the LAST entry's status
+        assert j["summary"]["attempts"] == len(j["entries"])
+        assert j["summary"]["final_status"] == j["entries"][-1]["status"]
+
+    def test_ticket_without_entries_is_empty_not_error(self):
+        j = self._api(FIXTURE_COMPANY, "/api/rounds/by-ticket/IT-9999")
+        assert j["entries"] == []
+        assert j["summary"] == {"attempts": 0, "final_status": None}
+
+    def test_corrupt_history_file_is_tolerated(self, tmp_path):
+        import shutil as sh
+        comp = tmp_path / "company"
+        sh.copytree(FIXTURE_COMPANY, comp)
+        (comp / "rounds" / "history" / "round-009.json").write_text("{not json")
+        j = self._api(comp, "/api/rounds/by-ticket/IT-0002")
+        # the intact files still answer — and the corrupt one is NAMED
+        assert j["entries"], "entries from the intact files still return"
+        assert any("round-009.json" in n for n in j["notes"]), j["notes"]
+
+    def test_missing_rounds_dir_is_empty_with_named_reason(self, tmp_path):
+        import shutil as sh
+        comp = tmp_path / "company"
+        sh.copytree(FIXTURE_COMPANY, comp)
+        sh.rmtree(comp / "rounds")
+        j = self._api(comp, "/api/rounds/by-ticket/IT-0002")
+        assert j["entries"] == []
+        assert j["summary"]["attempts"] == 0
+        assert any("no rounds/history directory" in n for n in j["notes"]), j["notes"]
 
 
 class TestDocTreeCounts:
