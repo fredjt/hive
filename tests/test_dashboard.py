@@ -1456,6 +1456,121 @@ class TestConfigLlmPanel:
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not available")
+class TestConfigPanelNeverRun:
+    """F7 (overnight run 2026-12-12): the Config panel rendered a company
+    where `hive doctor` / `hive llm test` had never been run as though
+    both had FAILED. The handler correctly returns null for a snapshot
+    file that does not exist, but the panel collapsed null to `{}`: the
+    doctor section then showed a red FAIL badge (no `ok`) directly above
+    "all checks passed" (no `checks`) — the exact contradiction the
+    overnight report named — and the llm-test section took its truthy-
+    `{}` branch (red ✗ plus an empty grid) instead of the "never run"
+    text that existed but was unreachable. The fix keeps the nulls and
+    renders an explicit never-run state for each snapshot. These tests
+    run the REAL showConfig in node against stubbed globals and assert
+    the rendered HTML for each snapshot state, plus the handler's null
+    contract on a bare company."""
+
+    APP_JS = Path(DASHBOARD_DIR) / "static" / "app.js"
+
+    HARNESS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const m = src.match(/async function showConfig\(\)\{[\s\S]*?\n\}/);
+if (!m) { console.error('showConfig not found'); process.exit(2); }
+let html = '';
+const content = { set innerHTML(v) { html = v; }, get innerHTML() { return html; } };
+const document = { getElementById: () => content };
+const api = async () => JSON.parse(process.argv[3]);
+const writeHash = () => {};
+const stopAutoRefresh = () => {};
+const setActiveNavByLabel = () => {};
+let activeView = '';
+const esc = (s) => String(s == null ? '' : s);
+const ageAgo = (ms) => Math.round(ms / 1000) + 's ago';
+const localTime = (ts) => String(ts);
+const df = (k, v) => '<div>' + k + ': ' + esc(v == null ? '' : v) + '</div>';
+eval(m[0]);
+showConfig().then(() => { process.stdout.write(html); })
+  .catch((e) => { console.error(e); process.exit(1); });
+"""
+
+    def _render(self, tmp_path, payload):
+        script = tmp_path / "cfg_harness.js"
+        script.write_text(self.HARNESS)
+        r = subprocess.run(
+            ["node", str(script), str(self.APP_JS), json.dumps(payload)],
+            capture_output=True, text=True, timeout=60, cwd=str(REPO))
+        assert r.returncode == 0, \
+            "showConfig harness failed: " + r.stderr
+        return r.stdout
+
+    def test_never_run_renders_state_not_failure(self, tmp_path):
+        """doctor:null + llm_test:null (the overnight company): both
+        sections name their absence and the next step; NOTHING renders
+        a failure state — no FAIL badge, no ✗, no contradictory
+        'all checks passed'."""
+        html = self._render(tmp_path, {"doctor": None, "llm_test": None})
+        assert html.count("never run") >= 2, html[:600]
+        assert "hive doctor" in html and "hive llm test" in html
+        assert "FAIL" not in html
+        assert "\u2717" not in html
+        assert "all checks passed" not in html
+
+    def test_passing_doctor_still_renders_pass(self, tmp_path):
+        """The fix must not soften a real verdict: a passing dump still
+        renders PASS + the checks count; the absent llm-test side still
+        names its absence."""
+        html = self._render(tmp_path, {
+            "doctor": {"data": {"ok": True, "ts": "2026-12-12T00:00:00Z",
+                                "checks": [{"name": "venv", "ok": True,
+                                             "detail": "ok"}]},
+                       "mtime_ms": 1, "age_ms": 60000},
+            "llm_test": None})
+        assert "PASS" in html
+        assert "all checks passed (1)" in html
+        assert "FAIL" not in html
+        assert "never run" in html
+
+    def test_failing_doctor_still_renders_fail_with_checks(self, tmp_path):
+        """A failing dump still renders FAIL and the failing check's
+        detail — never-run handling must not swallow real failures."""
+        html = self._render(tmp_path, {
+            "doctor": {"data": {"ok": False, "ts": "2026-12-12T00:00:00Z",
+                                "checks": [{"name": "venv", "ok": False,
+                                             "detail": "missing venv"}]},
+                       "mtime_ms": 1, "age_ms": 60000},
+            "llm_test": None})
+        assert "FAIL" in html
+        assert "venv" in html and "missing venv" in html
+        assert "0 of 1 checks passed" in html
+        assert "hive llm test" in html  # llm-test never-run side
+
+    def test_api_config_null_contract_on_bare_company(self, tmp_path):
+        """The handler side of the contract: a bare .company with no
+        state/doctor.json and no state/llm-test.json serves BOTH
+        snapshots as null — the frontend fix depends on this (it must
+        never receive `{}` in their place)."""
+        company = tmp_path / ".company"
+        (company / "chat").mkdir(parents=True)
+        (company / "logs").mkdir(parents=True)
+        port = TestBriefPanel._free_port()
+        proc = TestBriefPanel._start_server(company, port)
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/api/config", timeout=8) as r:
+                data = json.loads(r.read())
+            assert data["doctor"] is None
+            assert data["llm_test"] is None
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not available")
 class TestBriefPanel:
     """T3 (0.22): the Brief view gets audited — the last un-audited
     face. Findings: a bare .company (not created by hive init) had NO
