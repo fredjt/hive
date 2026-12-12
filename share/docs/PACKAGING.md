@@ -366,6 +366,27 @@ re-dispatch run [42924409622](https://github.com/fredjt/hive/actions/runs/429244
 (commit `9add042`) is **green — 1,392 passed, 3 skipped in
 257.02s** (full suite, Python 3.13, GitHub ubuntu-latest).
 
+**S4 (0.24) — first dispatch of the matrix row** (recorded per R3 —
+the figure lives in the tree, not in prose): run
+[48920429984](https://github.com/fredjt/hive/actions/runs/48920429984),
+2026-12-12, against commit `793594c`: **both rows green — 3.13:
+1,699 passed, 3 skipped in 289.50s · 3.14: 1,699 passed, 3 skipped
+in 292.92s** (full suite, GitHub ubuntu-latest, CACHE-FREE per T3).
+The matrix widens from the single 3.13 row: the ceiling interpreter
+re-resolves the lock weekly alongside the floor (S4).
+
+The first dispatch of the widened row (run 48916394259, `b27fd50`)
+was RED on every row for one test — `test_bare_nested_run_spawns_workers`
+regexed the 'created: N/N workers' session header, which xdist 3.9.0
+moved behind --no-header/tty gating: the marker went blind on a
+HEALTHY distributed run (the adaptive mechanism set np=22/tx=22×popen
+under 3.9.0 — probed). Fixed in `793594c`: the probe writes
+PYTEST_XDIST_WORKER from inside the run (gw0 on 3.8.0 AND 3.9.0).
+The same commit caps the scheduled row's pytest below 9.2 — the cap
+the push rows already carried (9.2.0 breaks loadgroup distribution,
+upstream pytest-dev/pytest#15303); the uncapped line drew exactly
+that flake on 2026-12-07 (run 47857989879).
+
 **The 0.16.0 cut** (recorded per R3 — the figure lives in the tree):
 v0.16.0 was cut from commit `178ce58` (tag `v0.16.0`) with
 `--upgrade-from v0.15.0` — gate 8 ran the LIVE upgrade on a scratch
