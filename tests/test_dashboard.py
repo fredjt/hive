@@ -7,6 +7,7 @@ import subprocess
 import sys
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -2096,6 +2097,106 @@ class TestRoundsByTicketApi:
         assert j["entries"] == []
         assert j["summary"]["attempts"] == 0
         assert any("no rounds/history directory" in n for n in j["notes"]), j["notes"]
+
+
+class TestRoundDetailLegacyArchive:
+    """F3 (overnight run 2026-12-12): GET /api/rounds/:rid answered "Round
+    not found" for EVERY round the panel listed — archives written before
+    the per-round-id naming are all named current-round.json (each sprint
+    overwrote the last), so the file-name lookup history/<rid>.json can
+    never match. The endpoint falls back to a content scan on round_id so
+    legacy history stays reachable; new per-id archives keep answering on
+    the direct path."""
+
+    SERVER = REPO / "lib" / "dashboard" / "server.js"
+
+    @staticmethod
+    def _free_port():
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    @staticmethod
+    def _get(url, timeout=15):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(url, timeout=3) as r:
+                    return r.status, json.loads(r.read().decode())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode() or "{}")
+            except Exception as e:  # server not up yet — keep polling
+                last = e
+                time.sleep(0.15)
+        raise AssertionError(f"dashboard never answered {url}: {last}")
+
+    def _api(self, company, path):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node unavailable — cannot run the dashboard server")
+        port = self._free_port()
+        proc = subprocess.Popen(
+            [node, str(self.SERVER), "--dir", str(company), "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            return self._get(f"http://127.0.0.1:{port}{path}")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    @staticmethod
+    def _mkcompany(tmp_path):
+        comp = tmp_path / "company"
+        (comp / "rounds" / "history").mkdir(parents=True)
+        return comp
+
+    def test_legacy_current_round_archive_found_by_content_scan(self, tmp_path):
+        comp = self._mkcompany(tmp_path)
+        legacy = {"round_id": "sprint-20261210T093000Z",
+                  "source": "sprint-lifecycle",
+                  "started_at": "2026-12-10T09:30:00Z",
+                  "ended_at": "2026-12-10T12:00:00Z",
+                  "cursor": 1, "entries": []}
+        (comp / "rounds" / "history" / "current-round.json").write_text(
+            json.dumps(legacy))
+        status, j = self._api(comp, "/api/rounds/sprint-20261210T093000Z")
+        assert status == 200, j
+        assert j["round_id"] == "sprint-20261210T093000Z"
+
+    def test_per_id_archive_answers_on_direct_path(self, tmp_path):
+        comp = self._mkcompany(tmp_path)
+        d = {"round_id": "S-002", "source": "sprint-lifecycle",
+             "started_at": "2026-12-11T00:00:00Z",
+             "ended_at": "2026-12-11T02:00:00Z", "cursor": 0,
+             "entries": []}
+        (comp / "rounds" / "history" / "S-002.json").write_text(json.dumps(d))
+        status, j = self._api(comp, "/api/rounds/S-002")
+        assert status == 200, j
+        assert j["round_id"] == "S-002"
+
+    def test_unknown_round_is_404_not_a_crash(self, tmp_path):
+        comp = self._mkcompany(tmp_path)
+        (comp / "rounds" / "history" / "S-001.json").write_text(json.dumps(
+            {"round_id": "S-001", "source": "sprint-lifecycle",
+             "started_at": "2026-12-10T00:00:00Z", "ended_at": None,
+             "cursor": 0, "entries": []}))
+        status, j = self._api(comp, "/api/rounds/S-999")
+        assert status == 404, (status, j)
+        assert "not found" in j.get("error", ""), j
+
+    def test_missing_history_dir_is_404(self, tmp_path):
+        comp = tmp_path / "company"
+        comp.mkdir()
+        status, j = self._api(comp, "/api/rounds/anything")
+        assert status == 404, (status, j)
+        assert "not found" in j.get("error", ""), j
 
 
 class TestDocTreeCounts:

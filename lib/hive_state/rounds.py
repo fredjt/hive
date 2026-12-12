@@ -27,6 +27,7 @@ File schema (read by the dashboard round panel)::
 from __future__ import annotations
 
 import datetime
+import re
 
 from hive_state.core import (
     CompanyError,
@@ -154,12 +155,29 @@ def round_close(company_dir: str | None = None) -> None:
         _write(root, ROUND_REL, data)
 
 
+_RID_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def round_archive(company_dir: str | None = None) -> bool:
-    """Stamp ended_at + move the log to rounds/history/ (the sprint's end)."""
+    """Stamp ended_at + move the log to rounds/history/<round_id>.json.
+
+    F3 (overnight run 2026-12-12): the archive name was the FIXED
+    "current-round.json" — every sprint archive OVERWROTE the previous
+    one, and the dashboard's /rounds/<rid> detail (which reads
+    history/<rid>.json) could never find an archived round: "Round not
+    found" for every id the Rounds panel listed. Name the archive by
+    the round's own id; fall back to a timestamp when the id is
+    missing or not path-safe (the id must also satisfy the dashboard
+    endpoint's rid charset, so every archive stays fetchable).
+    """
     root = company_root(company_dir)
     if not (root / ROUND_REL).is_file():
         return False
     round_close(company_dir)
-    atomic_rename(ROUND_REL, HISTORY_DIR + "/current-round.json", company_dir,
+    data = read_json(ROUND_REL, company_dir) or {}
+    rid = str(data.get("round_id") or "").strip()
+    if not _RID_RE.fullmatch(rid):
+        rid = "round-" + _now().replace(":", "").replace("-", "")
+    atomic_rename(ROUND_REL, HISTORY_DIR + "/" + rid + ".json", company_dir,
                   validate_dst=False)
     return True

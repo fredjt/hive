@@ -497,6 +497,87 @@ class TestRoundActivityLog:
         assert data["entries"][0]["ended_at"]
 
 
+class TestRoundArchiveNaming:
+    """F3 (overnight run 2026-12-12): the archive was the FIXED
+    "current-round.json" — every sprint's archive OVERWROTE the previous
+    one, and the dashboard's /api/rounds/<rid> detail (which reads
+    history/<rid>.json) answered "Round not found" for every id the
+    Rounds panel listed. The archive is now named by the round's own id."""
+
+    @staticmethod
+    def _append(company, stage="tdd-red", agent="ic-tester"):
+        r = run_state("round-append", "--stage", stage, "--agent", agent,
+                      "--dept", "backend", "--role", "IC",
+                      "--ticket", "BACKEND-0001", "--status", "running",
+                      company_dir=company)
+        assert r.returncode == 0, r.stderr
+
+    def test_archive_named_by_round_id(self, company):
+        """The archived file carries the round's own id, the live file is
+        gone, and the archive is stamped closed."""
+        self._append(company)
+        r = run_state("round-archive", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        hist = company / "rounds" / "history"
+        # the company fixture's sprint_id is S-001
+        assert (hist / "S-001.json").is_file(), sorted(
+            p.name for p in hist.glob("*")) if hist.is_dir() else "no history dir"
+        assert not (company / "rounds" / "current-round.json").exists(), \
+            "the live round file must move to history, not be copied"
+        d = json.loads((hist / "S-001.json").read_text())
+        assert d["round_id"] == "S-001"
+        assert d["ended_at"], "archive must be stamped closed"
+        assert d["entries"][0]["status"] == "running"  # untouched content
+
+    def test_two_archives_do_not_overwrite(self, company):
+        """The overnight-run bug: sprint 2's archive replaced sprint 1's.
+        Both must survive side by side."""
+        self._append(company, stage="plan-ceo", agent="ceo")
+        r = run_state("round-archive", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        # next sprint: a new round id, a new round file
+        cur = company / "sprints" / "current.json"
+        st = json.loads(cur.read_text())
+        st["sprint_id"] = "S-002"
+        cur.write_text(json.dumps(st))
+        self._append(company, stage="tdd-green", agent="ic-engineer")
+        r = run_state("round-archive", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        hist = company / "rounds" / "history"
+        names = sorted(p.name for p in hist.glob("*.json"))
+        assert names == ["S-001.json", "S-002.json"], names
+
+    def test_unsafe_or_missing_round_id_falls_back_to_timestamp_name(self, company):
+        """A missing or path-unsafe round_id must never reach the file
+        name (the dashboard endpoint's rid charset is [A-Za-z0-9-_T]):
+        fall back to round-<timestamp>.json inside history/."""
+        rounds = company / "rounds"
+        rounds.mkdir(exist_ok=True)
+        (rounds / "current-round.json").write_text(json.dumps({
+            "round_id": "../../evil", "source": "sprint-lifecycle",
+            "started_at": "2026-01-01T00:00:00Z", "ended_at": None,
+            "cursor": 0, "entries": []}))
+        r = run_state("round-archive", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        hist = rounds / "history"
+        files = list(hist.glob("*.json"))
+        assert len(files) == 1, [p.name for p in hist.glob("*")]
+        name = files[0].name
+        assert name.startswith("round-") and name.endswith(".json"), name
+        stem = name[:-5]
+        assert re.fullmatch(r"[A-Za-z0-9_-]+", stem), (
+            f"fallback name {name!r} must satisfy the dashboard rid charset")
+        assert not (company / "evil.json").exists() and \
+            not (company.parent / "evil.json").exists(), "no path escape"
+
+    def test_archive_without_live_round_is_false(self, company):
+        """Nothing to archive → False, no history file, no crash."""
+        r = run_state("round-archive", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        hist = company / "rounds" / "history"
+        assert not hist.exists() or not list(hist.glob("*.json"))
+
+
 # ── write-path layering (grep test) ────────────────────────────────
 
 # Patterns that identify a DIRECT write of a .company/ JSON file from a
