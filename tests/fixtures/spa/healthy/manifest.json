@@ -27,7 +27,7 @@
           "path": "<PROJECT_ROOT>/company"
         },
         "started_at": 0,
-        "version": "0.23.0"
+        "version": "0.24.0"
       }
     },
     "departments": {
@@ -884,7 +884,7 @@
             "ts": "2026-11-04T09:00:00Z"
           },
           "mtime_ms": 1767269625000,
-          "age_ms": 27316054551
+          "age_ms": 29775553881
         }
       }
     }
