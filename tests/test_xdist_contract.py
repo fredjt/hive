@@ -852,13 +852,32 @@ class TestAdaptiveWorkerDefault:
         """Runtime proof (the loadgroup-pin pattern): a bare nested
         pytest (no -n) on a probe under .scratch/ must spawn the
         adaptive workers — it passes only if the ini's addopts
-        registers the plugin AND the plugin lands before xdist's
-        pytest_configure."""
+        registers the plugin AND the plugin lands before xdist reads
+        the worker count.
+
+        The marker is the WORKER ENVIRONMENT, not a header line: the
+        probe writes os.environ['PYTEST_XDIST_WORKER'] — set by xdist
+        in every worker process — to a file the parent reads back.
+        xdist 3.9.0 turned the old 'created: N/N workers' session
+        header into a no_header/tty-gated PROGRESS line, so under the
+        nested run's --no-header the regex went blind on a HEALTHY
+        distributed run (the S4 CI red: every matrix row failed this
+        test while np=22/tx=22×popen was demonstrably set — the
+        distribution worked; only the marker vanished). The env
+        marker is version-independent: gw0 on 3.8.0 AND 3.9.0
+        (probed on both), 'SERIAL' when the adaptive default does not
+        land."""
         pytest.importorskip("xdist")
         probe_dir = TESTS_DIR.parent / ".scratch" / "adaptive-probe"
         probe_dir.mkdir(parents=True, exist_ok=True)
+        marker = probe_dir / "worker_marker.txt"
+        marker.unlink(missing_ok=True)
         probe = probe_dir / "test_probe.py"
-        probe.write_text("def test_probe():\n    pass\n")
+        probe.write_text(
+            "import os, pathlib\n"
+            "def test_probe():\n"
+            "    pathlib.Path('worker_marker.txt').write_text(\n"
+            "        os.environ.get('PYTEST_XDIST_WORKER', 'SERIAL'))\n")
         r = subprocess.run(
             [sys.executable, "-m", "pytest", "test_probe.py",
              "-q", "--no-header", "-p", "no:cacheprovider", "-v"],
@@ -870,9 +889,10 @@ class TestAdaptiveWorkerDefault:
         assert r.returncode == 0, (
             "the bare nested probe run failed:\n" + r.stdout[-500:]
             + r.stderr[-500:])
-        assert re.search(r"created: \d+/\d+ workers", r.stdout), (
+        got = marker.read_text() if marker.exists() else "<no marker file>"
+        assert got not in ("SERIAL", "<no marker file>"), (
             "the bare nested run stayed SERIAL — the adaptive default "
             "is not in force (the plugin is not registered, or it "
-            "lands after xdist read the option). The xdist session "
-            "header 'created: N/N workers' is the marker (-q "
-            "suppresses the per-test gw ids):\n" + r.stdout[-400:])
+            "lands after xdist read the worker count). The marker is "
+            "PYTEST_XDIST_WORKER, written by the probe from inside the "
+            f"run: {got}\n" + r.stdout[-400:])

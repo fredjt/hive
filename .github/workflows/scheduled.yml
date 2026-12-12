@@ -78,8 +78,15 @@ jobs:
           # then surfaces here, on the schedule, naming the line.
           pip install --only-binary :all: -r packaging/requirements.lock.txt
           # Test deps (xdist: the suite is xdist-safe, -n auto parallelizes
-          # across the runner's cores)
-          pip install pytest anyio pytest-xdist
+          # across the runner's cores). pytest is capped below 9.2 — the
+          # SAME cap the push rows carry (ci.yml): 9.2.0 broke xdist's
+          # loadgroup distribution (upstream pytest-dev/pytest#15303 —
+          # xdist_group-marked tests scatter across workers, silently).
+          # The uncapped scheduled line drew exactly that flake on
+          # 2026-12-07 (run 47857989879: TestTicketHumanFace + the
+          # status-drift pin failed; the push rows were green the same
+          # day). Revisit the cap when a fixed pytest ships.
+          pip install "pytest<9.2" anyio pytest-xdist
           # Verify installation
           python -c "import mcp; import fastapi; import httpx; import tomllib; print('lock environment installed')"
 
