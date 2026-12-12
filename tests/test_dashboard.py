@@ -1570,6 +1570,95 @@ showConfig().then(() => { process.stdout.write(html); })
                 proc.kill()
 
 
+class TestStreamRenderPaintGateStatic:
+    """F6 (overnight run 2026-12-12): static guard — both activity-stream
+    renderers must gate their #content paint on activeView BEFORE the first
+    write. Runs without node; the behavioral leg is TestStreamRenderPaintGate."""
+
+    def test_both_stream_renderers_gate_before_first_content_write(self):
+        c = _spa_text()
+        for fn in ("renderSpawnStream", "renderGlobalStream"):
+            m = re.search(r"function " + fn + r"\(\)\{[\s\S]*?\n\}", c)
+            assert m, fn + " not found in app.js"
+            body = m.group(0)
+            i_gate = body.find("if(activeView!=='activity')return;")
+            i_write = body.find("getElementById('content')")
+            assert i_gate != -1, (
+                fn + " must gate its paint on activeView==='activity' — an "
+                "ungated stream renderer repaints #content over whatever "
+                "panel is active (F6: the stream state persists across "
+                "navigation, so every spawn-stream-event push, SSE "
+                "reconnect catch-up, and gap resync used to hijack the "
+                "view — 'the dashboard resets to the activity panel when "
+                "new activity came in')")
+            assert i_write != -1 and i_gate < i_write, (
+                fn + ": the activeView gate must come before the first "
+                "#content write")
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not available")
+class TestStreamRenderPaintGate:
+    """F6 (overnight run 2026-12-12): behavioral leg — run the REAL
+    renderSpawnStream/renderGlobalStream in node against stubbed globals.
+    With the user on ANOTHER panel (activeView='sprint'), neither renderer
+    may touch #content — the event buffers still fill (the SSE handlers
+    append before scheduling), so returning to Activity re-renders the
+    up-to-date stream via refreshActivity. With the Activity view active,
+    both must paint (the gate must not swallow the legitimate path)."""
+
+    APP_JS = Path(DASHBOARD_DIR) / "static" / "app.js"
+
+    HARNESS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+function extract(name) {
+  const m = src.match(new RegExp('function ' + name + '\\(\\)\\{[\\s\\S]*?\\n\\}'));
+  if (!m) { console.error(name + ' not found'); process.exit(2); }
+  return m[0];
+}
+let painted = 0;
+const content = { set innerHTML(v) { painted++; }, get innerHTML() { return ''; } };
+const document = { getElementById: () => content };
+let activeView = 'sprint';
+const activityData = { active: [], cycles: [] };
+const activityStream = { spawnId: 's1', events: [], next: 0, total: 0, notFound: false };
+const globalStream = { open: true, events: [], cursor: '', total: 0, active_count: 0, maxLine: {} };
+const esc = (s) => String(s == null ? '' : s);
+const localTime = (t) => String(t == null ? '' : t);
+const fmtElapsed = (n) => String(n);
+const spawnColor = () => '#fff';
+const renderStreamEvent = () => '';
+const saveScroll = () => null;
+const restoreScroll = () => {};
+eval(extract('renderSpawnStream'));
+eval(extract('renderGlobalStream'));
+// User is on ANOTHER panel: neither renderer may touch #content.
+renderSpawnStream();
+renderGlobalStream();
+const offViewPaints = painted;
+// User is on the Activity view: both must paint.
+activeView = 'activity';
+renderSpawnStream();
+renderGlobalStream();
+const onViewPaints = painted;
+console.log(JSON.stringify({ offViewPaints, onViewPaints }));
+"""
+
+    def test_paint_gated_on_active_view(self, tmp_path):
+        script = tmp_path / "paint_gate_harness.js"
+        script.write_text(self.HARNESS)
+        r = subprocess.run(["node", str(script), str(self.APP_JS)],
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, "paint-gate harness failed: " + r.stderr
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+        assert res["offViewPaints"] == 0, (
+            "a stream renderer painted #content while the user was on "
+            "another panel — the F6 panel-hijack regression")
+        assert res["onViewPaints"] == 2, (
+            "with the Activity view active, both stream renderers must "
+            "paint — the gate must not swallow the legitimate path")
+
+
 @pytest.mark.skipif(not _node_available(), reason="node not available")
 class TestBriefPanel:
     """T3 (0.22): the Brief view gets audited — the last un-audited
