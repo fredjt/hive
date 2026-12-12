@@ -138,6 +138,46 @@ class TestPolicy:
         assert not safe
         assert "install" in reason
 
+    def test_project_root_carve_out_allows_worktree_writes(self, env,
+                                                            monkeypatch):
+        """F2 follow-up (the 2026-12-12 full-round e2e): the runner chain
+        does not cd into the project, so with HIVE_INSTALL_DIR=repo and
+        the scratch project UNDER it, the harness cwd can be the repo
+        while the write target is an ordinary worktree file
+        ($PROJECT_ROOT/.worktrees/T-1/calc.py). The PROJECT_ROOT subtree
+        is the working tree — not install tampering."""
+        proj = env["tmp"] / "repo" / "my proj"   # project under the install
+        wt = proj / ".worktrees" / "T-1"
+        wt.mkdir(parents=True)
+        monkeypatch.setenv("PROJECT_ROOT", str(proj))
+        # Quoted target WITH a space (the e2e shape: the repo path itself
+        # has spaces). The quoted capture must own the full path; the
+        # unquoted capture must not contribute a phantom `'/…/my` token
+        # cut at the space — that phantom fails every subtree check.
+        target = wt / "calc.py"
+        safe, reason = HARNESS.is_safe_command(
+            f"cat > '{target}' <<'EOF'\nx\nEOF",
+            cwd=str(env["tmp"] / "repo"))     # cwd == install root
+        assert safe, f"worktree write blocked: {reason}"
+        # The phantom token must not appear in the target list at all.
+        assert str(target) in HARNESS._write_targets(f"cat > '{target}'")
+        assert not any(t.startswith("'") for t in
+                       HARNESS._write_targets(f"cat > '{target}'"))
+
+    def test_project_root_outside_install_gets_no_carve_out(self, env,
+                                                            monkeypatch):
+        """Field layout: PROJECT_ROOT disjoint from the install — the
+        PROJECT_ROOT carve-out must NOT open anything; install writes
+        stay refused even with PROJECT_ROOT set."""
+        proj = env["tmp"] / "elsewhere" / "proj"
+        proj.mkdir(parents=True)
+        monkeypatch.setenv("PROJECT_ROOT", str(proj))
+        safe, reason = HARNESS.is_safe_command(
+            f"echo pwned > {env['install'] / 'lib' / 'tools' / 'evil.sh'}",
+            cwd=str(proj))
+        assert not safe
+        assert "install" in reason
+
     def test_cwd_as_install_parent_gets_no_carve_out(self, env):
         """cwd is install's PARENT (the fixture layout): the carve-out
         requires cwd strictly UNDER the install — install writes stay

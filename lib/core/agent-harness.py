@@ -168,19 +168,51 @@ def _write_targets(cmd_line: str) -> list[str]:
     # target needs its own capture (quotes stripped). F2 hardening: the
     # install/.company write checks are only as good as the target
     # extraction.
-    for m in re.finditer(r"(>>+|>)\s*\"([^\"]+)\"", cmd_line):
+    for m in re.finditer(r"(>>+|>)[ \t]*\"([^\"]+)\"", cmd_line):
         targets.append(m.group(2))
-    for m in re.finditer(r"(>>+|>)\s*'([^']+)'", cmd_line):
+    for m in re.finditer(r"(>>+|>)[ \t]*'([^']+)'", cmd_line):
         targets.append(m.group(2))
     # Redirections: `>` / `>>` followed by a path token. `2>&1` never
-    # matches (the char after > is & which is not a path char).
-    for m in re.finditer(r">>\s*([^\s;|&`]+)|>\s*([^>\s;|&`]+)", cmd_line):
-        targets.append(m.group(1) or m.group(2))
-    # Argument-style targets
+    # matches (the char after > is & which is not a path char). A token
+    # OPENING with a quote is skipped: the quoted captures above own
+    # those targets, and this unquoted capture would otherwise cut a
+    # quoted path at its first space (`> '/tmp/my file'` → `'/tmp/my`),
+    # a phantom target that then fails every subtree check — the
+    # 2026-12-12 e2e bounce: worktree writes under a spaces-in-path
+    # project were refused as install tampering on the phantom token.
+    # Captures are LINE-BOUNDED ([ \t]* between operator and target,
+    # never \s*): in a multi-line command, a \s* gap let the capture
+    # jump the newline and grab the NEXT line's first word as this
+    # line's target.
+    for m in re.finditer(r">>[ \t]*([^\s;|&`]+)|>[ \t]*([^>\s;|&`]+)", cmd_line):
+        tok = m.group(1) or m.group(2)
+        if tok and tok[0] in "\"'":
+            continue
+        targets.append(tok)
+    # Argument-style targets. Captures are LINE-BOUNDED: [ \t]* between
+    # tokens, never \s* — a multi-line command like
+    #   touch '/wt/conftest.py'\nmkdir -p '/wt/tests'
+    # once let `touch`'s capture swallow the newline and take `mkdir`
+    # from the NEXT line as one of its arguments — a phantom target that
+    # resolved under the repo and bounced a legitimate worktree write
+    # as install tampering (the 2026-12-12 e2e bounce).
     for op in _COMPANY_ARG_OPS:
         for m in re.finditer(
-                r"\b" + op + r"\s+((?:[^\s;|&`]+\s*)*)", cmd_line):
-            args = [a for a in m.group(1).split() if not a.startswith("-")]
+                r"\b" + op + r"[ \t]+((?:[^\s;|&`]+[ \t]*)*)", cmd_line):
+            # Tokenize with quotes INTACT — a quoted path with spaces is
+            # ONE token, not two — then strip the quotes. A plain .split()
+            # cut `touch '/path with space/x'` at the space, producing the
+            # phantom `'/path` (which resolved nowhere and silently let a
+            # QUOTED install target with spaces slip past the check — a
+            # bypass) and, on the worktree side, blocking legitimate
+            # writes on a phantom token (the 2026-12-12 e2e bounce).
+            args = []
+            for tm in re.finditer(r"'[^']*'|\"[^\"]*\"|\S+", m.group(1)):
+                a = tm.group(0)
+                if len(a) >= 2 and a[0] == a[-1] and a[0] in "\"'":
+                    a = a[1:-1]
+                if a and not a.startswith("-"):
+                    args.append(a)
             if op in ("cp", "mv", "install"):
                 if args:
                     targets.append(args[-1])      # destination only
@@ -277,19 +309,36 @@ def is_safe_command(cmd_line: str, cwd: str | None = None) -> tuple[bool, str]:
         # Same fallback _in_company uses: with no explicit cwd the
         # harness process's own working directory IS the working tree.
         cwd_real = os.path.realpath(cwd or os.getcwd())
+        # Working-tree roots whose subtree is legitimate agent work even
+        # when it lives UNDER the install root (hive's own dev repo — the
+        # test suite runs with HIVE_INSTALL_DIR=repo and its scratch
+        # projects under it):
+        #   * the cwd, when strictly under the install;
+        #   * $PROJECT_ROOT, when at-or-under the install — the agents'
+        #     worktrees hang off PROJECT_ROOT/.worktrees, and the runner
+        #     chain does not cd into the project, so the harness cwd can
+        #     be the repo itself (or pytest's cwd) while the write target
+        #     is a perfectly ordinary worktree file. Without this the
+        #     2026-12-12 full-round e2e bounced every code ticket:
+        #     "engineer exited 0 but added no commit" — the commit's
+        #     `cat > worktree/calc.py` was refused as install tampering.
+        # In the field PROJECT_ROOT is disjoint from the install, so
+        # neither root ever matches and the protection stays absolute.
+        work_roots = []
+        if cwd_real.startswith(install_real + os.sep):
+            work_roots.append(cwd_real)
+        project_root = os.environ.get("PROJECT_ROOT") or ""
+        if project_root:
+            pr_real = os.path.realpath(project_root)
+            if (pr_real == install_real
+                    or pr_real.startswith(install_real + os.sep)):
+                work_roots.append(pr_real)
         for target in _write_targets(cmd_line):
             if _in_company(target, install_real, cwd):
-                # Carve-out: when the install root CONTAINS the working
-                # directory (hive's own dev repo — the test suite runs with
-                # HIVE_INSTALL_DIR=repo and its tmp dirs under it), writes
-                # inside the working tree are the job, not install
-                # tampering. In the field project and install are disjoint,
-                # so every install-rooted target is refused.
                 resolved = os.path.realpath(
                     os.path.join(cwd or os.getcwd(), target))
-                if (cwd_real.startswith(install_real + os.sep)
-                        and (resolved == cwd_real
-                             or resolved.startswith(cwd_real + os.sep))):
+                if any(resolved == w or resolved.startswith(w + os.sep)
+                       for w in work_roots):
                     continue
                 return False, ("sandbox policy: command writes to the hive "
                                "install (" + target + ") — the install is "
