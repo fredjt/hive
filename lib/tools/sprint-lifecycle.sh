@@ -1823,9 +1823,16 @@ After writing, EXIT."
   LOG_TO="$COMPANY_DIR/logs/vp-${dept}.log"
   mkdir -p "$(dirname "$LOG_TO")"
 
+  # F8: vp-review turns join the round log (the 2026-12-12 run's first
+  # round archived with zero vp-review entries).
+  round_entry "vp-review" "$agent" "$dept" "VP" "" "running" 2>/dev/null || true
+  VP_RC=0
   HIVE_AGENT="$agent" HIVE_DEPT="$dept" HIVE_ROLE="VP" HIVE_TICKET="" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
-    9<&- >> "$LOG_TO" 2>&1 || log "  VP $dept review failed"
+    9<&- >> "$LOG_TO" 2>&1 || VP_RC=$?
+  round_entry "vp-review" "$agent" "$dept" "VP" "" \
+    "$([ "$VP_RC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+  [ "$VP_RC" -eq 0 ] || log "  VP $dept review failed"
 done
 
 log "vp-review complete"

@@ -1476,6 +1476,31 @@ def test_round_entries_record_success_not_failure(tmp_path):
     assert ceo and all(e["status"] == "done" for e in ceo), ceo
 
 
+def test_vp_review_entries_join_the_round_log(tmp_path):
+    """F8 (overnight run 2026-12-12): the first round archived with ZERO
+    vp-review entries — the review spawns never touched the round log, so
+    the dashboard's Rounds panel could not show the sprint's review turns
+    at all. Every vp-review spawn must bracket the round log with a
+    running entry and close it done/failed, exactly like the planning and
+    ticket stages."""
+    h = LifecycleHarness(tmp_path, mode="noop")
+    _seed_ticket(h)
+    r = h.run(timeout=240)
+    assert r.returncode == 0, r.stderr
+    hist = h.project / ".company" / "rounds" / "history"
+    files = list(hist.glob("*.json"))
+    assert files, "no archived round file in rounds/history/"
+    d = json.loads(files[-1].read_text())
+    kinds = {e["kind"] for e in d["entries"]}
+    assert "vp-review" in kinds, (
+        f"vp-review block emitted no round entries; kinds={sorted(kinds)}")
+    vp = [e for e in d["entries"] if e["kind"] == "vp-review"]
+    # the noop stub exits 0 for every spawn — nothing may read running/failed
+    bad = [(e["id"], e["status"]) for e in vp if e["status"] != "done"]
+    assert not bad, f"vp-review entries not closed done: {bad}"
+    assert all(e.get("ended_at") for e in vp), vp
+
+
 class TestHardlinkBaseContract:
     """T2 (0.13) — the hardlink base is safe BY CONSTRUCTION.
 
