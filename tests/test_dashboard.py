@@ -378,6 +378,62 @@ class TestEmbeddedSpaScript:
         assert "async function refreshTicketPipeline" in js
 
 
+class TestNavHighlightWiring:
+    """F5 (overnight run 2026-12-12): selecting a top-row panel button
+    highlighted the button to its RIGHT — "Sprint" lit "Org", "Org"
+    lit "Agents" — and the later panels lit nothing at all. Cause: the
+    show* functions carried stale numeric setActiveNav(N) indices from
+    before the nav buttons were added/reordered, and
+    Activity/Rounds/GitHub/Releases/Config cleared the highlight (-1)
+    despite having buttons. The fix highlights BY LABEL:
+    setActiveNavByLabel reads the live DOM, so it cannot drift from
+    app.html. This test pins the contract structurally — every nav
+    button's onclick function must light its own label, and no panel
+    function may keep a numeric index call."""
+
+    STATIC = REPO / "lib" / "dashboard" / "static"
+
+    @staticmethod
+    def _nav_buttons():
+        html = (TestNavHighlightWiring.STATIC / "app.html").read_text()
+        nav = html.split('<div class="nav" id="nav"', 1)[1]
+        nav = nav.split('<span id="live-indicator"', 1)[0]
+        # Top-level nav buttons only: the More-dropdown items carry a
+        # compound onclick (showGit();closeMore()) and never match.
+        return re.findall(r'onclick="(\w+)\(\)"[^>]*>([^<]+)</button>', nav)
+
+    @staticmethod
+    def _fn_body(js, fn):
+        m = re.search(rf"^(?:async )?function {fn}\(", js, re.M)
+        assert m, f"{fn} is not defined in app.js"
+        nxt = re.search(r"^(?:async )?function \w+\(", js[m.end():], re.M)
+        end = m.end() + nxt.start() if nxt else len(js)
+        return js[m.start():end]
+
+    def test_every_nav_button_lights_its_own_label(self):
+        js = (TestNavHighlightWiring.STATIC / "app.js").read_text()
+        buttons = self._nav_buttons()
+        labels = {label for _, label in buttons}
+        assert {"Tickets", "Sprint", "Logs", "Config"} <= labels, \
+            f"nav parse lost buttons: {sorted(labels)}"
+        for fn, label in buttons:
+            body = self._fn_body(js, fn)
+            assert f"setActiveNavByLabel('{label}')" in body, (
+                f"{fn} (nav button '{label}') does not highlight its own "
+                "label — the F5 off-by-one would come back")
+            assert not re.search(r"setActiveNav\(\s*\d+\s*\)", body), (
+                f"{fn} still carries a numeric setActiveNav(N) index")
+
+    def test_rounds_deep_link_lights_rounds(self):
+        """The #/rounds/<id> deep link boots through openRound WITHOUT
+        showRounds() ever running (the S4 note in app.js) — that path
+        must light the Rounds button too, or a deep-linked visit shows
+        no highlight at all."""
+        js = (TestNavHighlightWiring.STATIC / "app.js").read_text()
+        body = self._fn_body(js, "openRound")
+        assert "setActiveNavByLabel('Rounds')" in body
+
+
 class TestDashboardTemplates:
     """Test dashboard HTML templates if any exist."""
 
