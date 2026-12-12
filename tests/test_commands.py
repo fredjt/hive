@@ -1742,11 +1742,23 @@ class TestStatusConfigDrift:
         rc = company.handle_status(args)
         return rc, capsys.readouterr().out
 
+    # The daemon-start anchors below are RELATIVE TO NOW, not fixed calendar
+    # dates: a fixed date turns the class into a time bomb — the no-drift
+    # test's premise (cfg mtime = now-30d is OLDER than the daemon) silently
+    # inverts once the wall clock passes daemon_start + 30d, and the drift
+    # note appears where none should. That is exactly what happened when the
+    # hardcoded 2026-11-02 anchor crossed 2026-12-02 and the test failed
+    # everywhere, on every branch, with no code change to blame.
+    @staticmethod
+    def _iso(ts):
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     def test_drift_shown_when_config_newer_than_daemons(self, tmp_path,
                                                         monkeypatch, capsys):
         import time
         now = time.time()
-        self._seed(tmp_path, "2026-11-01T00:00:00Z", now)  # config just touched
+        self._seed(tmp_path, self._iso(now - 7200), now)  # config just touched
         rc, out = self._run_status(tmp_path, monkeypatch, capsys)
         assert "config.toml changed after daemons started" in out
         assert "hive stop && hive start" in out
@@ -1755,14 +1767,15 @@ class TestStatusConfigDrift:
                                                      monkeypatch, capsys):
         import time
         now = time.time()
-        self._seed(tmp_path, "2026-11-02T00:00:00Z", now - 86400 * 30)
+        # daemon started an hour ago; the config predates it by 30 days
+        self._seed(tmp_path, self._iso(now - 3600), now - 86400 * 30)
         rc, out = self._run_status(tmp_path, monkeypatch, capsys)
         assert "changed after daemons started" not in out
 
     def test_json_mode_carries_drift_note(self, tmp_path, monkeypatch, capsys):
         import time
         now = time.time()
-        self._seed(tmp_path, "2026-11-01T00:00:00Z", now)
+        self._seed(tmp_path, self._iso(now - 7200), now)
         rc, out = self._run_status(tmp_path, monkeypatch, capsys, as_json=True)
         data = json.loads(out)
         assert "changed after daemons started" in data.get("config_drift", "")
