@@ -47,6 +47,15 @@
 //   L6 log-deep-link    a DEEP-LINKED #/logs/<file> viewer receives a
 //                       live append (0.22 T5 view-identity fix, the
 //                       logs face — the refresh path is a deep link).
+//   L7 gap-resync       a DROPPED stream delta (client cursor behind the
+//                       server's) triggers the wire resync: the viewer
+//                       refetches from its own cursor and its count
+//                       climbs to the file truth — no permanent gap
+//                       (S2, 0.24).
+//   L8 render-coalesce  a burst of stream pushes inside ONE animation
+//                       frame produces exactly ONE render (the exposed
+//                       window.__streamRenders counter), while every
+//                       event still lands in the model (S2, 0.24).
 //
 // Usage:
 //   node tests/cdp_legs.js --chrome <path-to-chrome> \
@@ -376,6 +385,22 @@ async function main() {
     // isolation these legs need: fresh page state, fresh SSE connection).
     async function nav(legName, base, hash) {
       const url = base + '/?leg=' + legName + hash;
+      // S2 (0.24): close the PREVIOUS leg's EventSource before navigating.
+      // Chrome's per-host pool is 6 sockets, and a replaced document's SSE
+      // connection does not always die promptly with it in headless (the
+      // discarded renderer can linger holding the socket established on
+      // BOTH sides). With enough legs on one tab the pool saturates and the
+      // next leg's fetches queue behind 6 held sockets — the page loads,
+      // activeView is set, but the first await (api('chat')) never returns
+      // and the content stays EMPTY while the server answers the same URL
+      // in milliseconds (observed: chat-pill's /api/chat REQUESTED and
+      // never answered at exactly cli=6 established; the suite passed with
+      // fewer legs and failed deterministically with the S2 pair added).
+      // Closing it here frees the socket deterministically; the old
+      // document is discarded by the navigation that follows anyway.
+      try {
+        await cdp.eval('(function(){try{if(evtSource){evtSource.close();evtSource=null;}}catch(e){}return 1})()');
+      } catch (_) { /* no document yet (first nav) — nothing to close */ }
       await cdp.send('Page.navigate', { url });
       // Wait for the COMMITTED navigation — not document.readyState:
       // on a fresh profile the first navigation to a new origin commits
@@ -502,6 +527,99 @@ async function main() {
           return (n !== null && n > before) ? n : null;
         });
       return `viewer climbed ${before} -> ${after} events (no navigation)`;
+    });
+
+    // L7 — gap-resync (S2, 0.24): the server may DROP a stream delta for
+    // a slow client; the client's cursor-gap detection must turn that
+    // drop into a catch-up fetch. Simulated faithfully: after the viewer
+    // is settled, truncate its model by one event+cursor (EXACTLY the
+    // post-drop state — client one line behind the server cursor), then
+    // append a real line. The next push carries from > client.next →
+    // gap → refreshSpawnStream() → the fetch from the client's cursor
+    // re-delivers the missed line(s) → count and cursor reach the file
+    // truth. No permanent gap, no duplicate loss.
+    await leg('gap-resync', async () => {
+      await nav('gap-resync', BASE, '#/activity/spawn/' + SID);
+      const settled = await waitFor('the viewer settled at the pushed count',
+        async () => {
+          const n = await eventCount();
+          return (n === initLines.length + 1) ? n : null;
+        });
+      const snap = async () => JSON.parse(await cdp.eval(
+        '(function(){return JSON.stringify({next:activityStream.next,'
+        + 'len:activityStream.events.length,total:activityStream.total})})()'));
+      const s0 = await snap();
+      // Truncate the model by exactly one event + one cursor step — the
+      // state a DROPPED delta leaves the client in: one line behind the
+      // server's push cursor. Relative to the OBSERVED state, not an
+      // assumed one (the settled total and the cursor can differ).
+      await cdp.eval('(function(){activityStream.events.pop();activityStream.next--})()');
+      const s1 = await snap();
+      if (s1.next !== s0.next - 1 || s1.len !== s0.len - 1) {
+        throw new Error('gap-resync: truncation did not stick: s0='
+          + JSON.stringify(s0) + ' s1=' + JSON.stringify(s1));
+      }
+      const gapLine = JSON.stringify({ type: 'assistant',
+        message: { content: [{ type: 'text', text: 'gap-resync probe line.' }] } });
+      fs.appendFileSync(streamFile, gapLine + '\n');
+      const fileTruth = settled + 1;
+      let lastState = null;
+      let after;
+      try {
+        after = await waitFor('the resync to close the gap', async () => {
+          const o = await snap();
+          lastState = o;
+          return (o.next === fileTruth && o.len === fileTruth) ? o.len : null;
+        });
+      } catch (e) {
+        throw new Error(e.message + ' | last state: ' + JSON.stringify(lastState)
+          + ' s0=' + JSON.stringify(s0) + ' s1=' + JSON.stringify(s1));
+      }
+      const cnt = await eventCount();
+      if (cnt !== fileTruth) {
+        throw new Error('gap-resync: viewer shows ' + cnt
+          + ' events, file truth is ' + fileTruth);
+      }
+      return `dropped delta resynced: cursor ${s1.next} -> ${after}, viewer at ${cnt} events (file truth)`;
+    });
+
+    // L8 — render-coalesce (S2, 0.24): N stream pushes inside ONE
+    // animation frame must produce ONE render, not N. The burst is
+    // dispatched synchronously inside a single eval task (rAF cannot
+    // interleave), so the counter delta must be exactly 1 — while all
+    // 30 events still land in the model (coalescing changes how OFTEN
+    // we paint, never what we keep).
+    await leg('render-coalesce', async () => {
+      await nav('render-coalesce', BASE, '#/activity/spawn/' + SID);
+      // waitFor returns the first TRUTHY probe value — the counter starts
+      // at 0 (falsy), so wrap it in a string instead of returning the
+      // number itself (that bug polled until timeout on a working counter).
+      const r0s = await waitFor('the render counter exposed', async () => {
+        const v = await cdp.eval(
+          '(window.__streamRenders && typeof window.__streamRenders.spawn === "number") ? String(window.__streamRenders.spawn) : null');
+        return v === null ? null : 'exposed ' + v;
+      });
+      const r0 = Number(r0s.split(' ')[1]);
+      const burstFrom = await cdp.eval('(function(){'
+        + 'var st=activityStream; var n0=st.next, t0=st.total;'
+        + 'for(var i=0;i<30;i++){'
+        + 'var ev={type:"assistant",message:{content:[{type:"text",text:"coalesce-probe "+i}]}};'
+        + 'evtSource.dispatchEvent(new MessageEvent("spawn-stream-event",'
+        + '{data:JSON.stringify({spawn_id:st.spawnId,from:n0+i,events:[ev],next:n0+i+1,total:t0+30})}));}'
+        + 'return n0})()');
+      await new Promise((r) => setTimeout(r, 300));
+      const r1 = await cdp.eval('window.__streamRenders.spawn');
+      const len = await cdp.eval('activityStream.events.length');
+      const delta = r1 - r0;
+      if (delta !== 1) {
+        throw new Error('render-coalesce: a 30-push burst in one frame produced '
+          + delta + ' renders, expected exactly 1 (rAF coalescing)');
+      }
+      if (len !== burstFrom + 30) {
+        throw new Error('render-coalesce: model holds ' + len
+          + ' events, expected ' + (burstFrom + 30) + ' (burst events lost)');
+      }
+      return `30 pushes in one frame -> ${delta} render; model grew ${burstFrom} -> ${len}`;
     });
 
     // L4 — chat pill: a message arrives while the reader is scrolled up
