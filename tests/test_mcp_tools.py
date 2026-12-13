@@ -1347,3 +1347,79 @@ class TestTicketListCompanyWideTool:
         doc = inspect.getdoc(fn) or ""
         assert "company-wide" in doc
         assert "departments" in doc
+
+
+class TestTicketCreateListLeniency:
+    """F12 (overnight run 2026-12-12): an agent passed acceptance_criteria
+    as a JSON string and the MCP schema rejected it — "Input should be a
+    valid list" — twice, burning turns on a format nit. ticket_create now
+    accepts the string shapes agents actually send and normalizes them
+    before building CLI args (a raw string hitting ",".join would have
+    joined CHARACTERS — silently wrong even where it got through)."""
+
+    @staticmethod
+    def _register(monkeypatch):
+        import hive_mcp.tools.tickets as t
+
+        seen = {}
+
+        class _FakeShell:
+            def to_dict(self):
+                return {"ok": True}
+
+        def fake_run(name, *args, **kw):
+            seen["name"] = name
+            seen["args"] = args
+            return _FakeShell()
+
+        monkeypatch.setattr(t, "run", fake_run)
+        captured = {}
+
+        class FakeServer:
+            def tool(self):
+                def deco(fn):
+                    captured[fn.__name__] = fn
+                    return fn
+                return deco
+
+        t.register(FakeServer())
+        return captured["ticket_create"], seen
+
+    def test_json_string_criteria_and_labels(self, monkeypatch):
+        create, seen = self._register(monkeypatch)
+        create("rd", "feature", "high", "T", "D",
+               acceptance_criteria='["a", "b"]', labels="x, y")
+        args = seen["args"]
+        assert args[args.index("--ac") + 1] == "a\nb"
+        assert args[args.index("--labels") + 1] == "x,y"
+
+    def test_newline_string_criteria(self, monkeypatch):
+        create, seen = self._register(monkeypatch)
+        create("rd", "feature", "high", "T", "D",
+               acceptance_criteria="a\nb\nc")
+        args = seen["args"]
+        assert args[args.index("--ac") + 1] == "a\nb\nc"
+
+    def test_list_forms_unchanged(self, monkeypatch):
+        create, seen = self._register(monkeypatch)
+        create("rd", "feature", "high", "T", "D",
+               acceptance_criteria=["a", "b"], labels=["x", "y"])
+        args = seen["args"]
+        assert args[args.index("--ac") + 1] == "a\nb"
+        assert args[args.index("--labels") + 1] == "x,y"
+
+    def test_blank_and_none_drop_the_flag(self, monkeypatch):
+        create, seen = self._register(monkeypatch)
+        create("rd", "feature", "high", "T", "D",
+               acceptance_criteria="   ", labels=None)
+        assert "--ac" not in seen["args"]
+        assert "--labels" not in seen["args"]
+
+    def test_coerce_helper_edges(self):
+        from hive_mcp.tools.tickets import _coerce_str_list as c
+        assert c(None) is None
+        assert c(["a"]) == ["a"]
+        assert c("") is None
+        assert c('["a", 1]') == ["a", "1"]
+        assert c("not json [") == ["not json ["]
+        assert c("a, b", split=r"[,\n]") == ["a", "b"]

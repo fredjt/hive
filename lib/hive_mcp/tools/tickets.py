@@ -2,7 +2,36 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 from hive_mcp.shell import run
+
+
+def _coerce_str_list(value, *, split=None):
+    """F12 (overnight run 2026-12-12): list[str] tool fields must tolerate
+    the shapes agents actually send. An agent passed acceptance_criteria as
+    a JSON string and the schema rejected it — 'Input should be a valid
+    list' — twice, burning turns. A JSON-encoded list ('["a", "b"]') or a
+    plain string (newline-separated, or `split`-pattern-separated for
+    labels) normalizes to a list of non-empty strings. Lists and None pass
+    through unchanged."""
+    if value is None or isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(p).strip() for p in parsed if str(p).strip()]
+        parts = re.split(split, text) if split else text.splitlines()
+        return [p.strip() for p in parts if p.strip()]
+    return value
 
 
 def register(server: Server) -> None:
@@ -16,8 +45,8 @@ def register(server: Server) -> None:
         created_by: str = "user",
         source: str = "manual",
         estimate: str | None = None,
-        labels: list[str] | None = None,
-        acceptance_criteria: list[str] | None = None,
+        labels: list[str] | str | None = None,
+        acceptance_criteria: list[str] | str | None = None,
         work_kind: str | None = None,
         company_dir: str | None = None,
     ) -> dict:
@@ -27,8 +56,12 @@ def register(server: Server) -> None:
           type:     feature | bug | improvement | chore | infrastructure | research
           priority: critical | high | medium | low
           estimate: trivial | small | medium | large | xlarge   (optional, default medium)
-          labels:   optional list of short tags (stored on the ticket)
-          acceptance_criteria: optional list of criteria, one string each
+          labels:   optional list of short tags (stored on the ticket).
+                    A JSON list string or comma/newline-separated string
+                    is accepted (F12 leniency).
+          acceptance_criteria: optional list of criteria, one string each.
+                    A JSON list string or newline-separated string is
+                    accepted (F12 leniency).
           work_kind: optional — code | deliverable (0.23). The kind of work
                      the goal is: the runner dispatches on it (code → the
                      TDD pipeline, deliverable → the ic-admin pipeline).
@@ -36,6 +69,11 @@ def register(server: Server) -> None:
                      org-chart kind; override it when one ticket's work
                      differs from its dept's default.
         """
+        # F12: normalize the list fields before touching them — a raw
+        # string reaching ",".join / "\n".join would join CHARACTERS,
+        # silently wrong even where the schema allowed it through.
+        labels = _coerce_str_list(labels, split=r"[,\n]")
+        acceptance_criteria = _coerce_str_list(acceptance_criteria)
         args = [dept, type, priority, title, description, created_by, source]
         if estimate:
             args.append(estimate)
