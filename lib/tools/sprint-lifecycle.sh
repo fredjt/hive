@@ -191,22 +191,26 @@ pick_next_ticket() {
     fi
   done
 
-  # Priority 2: first bouncing ticket in in-progress (bounce_count > 0)
+  # Priority 2: ANY in-progress ticket (first, in sort order). G4 (the
+  # 2026-12-12 overnight run stranded two tickets in in-progress with
+  # bounce_count=0 — one interrupted by a halt, one bounced by a failed
+  # engineer spawn — while the sprint advanced past them): the runner is
+  # serial, so an in-progress ticket at pick time is ALWAYS stale state —
+  # interrupted, gate-bounced, or crash-bounced awaiting rework — and
+  # every kind must be re-picked. The old picker read head -1 per dept
+  # and required bounce_count > 0, which (a) hid zero-count tickets
+  # forever and (b) let a zero-count first ticket mask bounced siblings
+  # in the same department.
   for dept_path in "$depts_dir"/*/; do
     [ -d "$dept_path" ] || continue
-    local dept ip_dir f bc tid
+    local dept f tid
     dept=$(basename "$dept_path")
-    ip_dir="$dept_path/tickets/in-progress"
-    [ -d "$ip_dir" ] || continue
-    f=$(find "$ip_dir" -maxdepth 1 -name '*.json' -type f | sort | head -1)
-    if [ -n "$f" ] && [ -f "$f" ]; then
-      bc=$(jq -r '.bounce_count // 0' "$f" 2>/dev/null)
-      if [ "${bc:-0}" -gt 0 ]; then
-        tid=$(basename "$f" .json)
-        echo "$dept $tid"
-        return 0
-      fi
-    fi
+    while IFS= read -r f; do
+      [ -n "$f" ] && [ -f "$f" ] || continue
+      tid=$(basename "$f" .json)
+      echo "$dept $tid"
+      return 0
+    done < <(find "$dept_path/tickets/in-progress" -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort)
   done
 
   return 1
@@ -1062,7 +1066,19 @@ After exit 0, this script will:
   if [ $EC -ne 0 ]; then
     llm_outage_note_failure "$LOG_TO" "tdd-green" "$EC"  # F10
     log "$log_prefix: engineer failed (exit=$EC), bouncing to in-progress"
+    # G4: count the failure toward the per-ticket cap — the increment was
+    # always meant to feed it (the verifier-crash path and the item-7
+    # no-commit bounce below both do). Without it a persistently failing
+    # engineer sat at bounce_count=0 and never hit the cap.
     scripted_move "$dept" "$ticket" in-progress "Engineer failed (exit=$EC)"
+    hs jq "$(hs_rel "$TFILE")" '.bounce_count = ((.bounce_count // 0) + 1)' >/dev/null \
+      || log "  bounce_count increment failed for $TFILE"
+    local _EF_BC
+    _EF_BC=$(jq -r '.bounce_count // 0' "$TFILE" 2>/dev/null)
+    if [ "${_EF_BC:-0}" -ge "$MAX_VERIFICATION_BOUNCES" ]; then
+      log "$log_prefix: bounce limit exceeded ($_EF_BC >= $MAX_VERIFICATION_BOUNCES, engineer-crash) -> backlog"
+      defer_on_bounce_cap "$dept" "$ticket" "$_EF_BC" "engineer-crash"
+    fi
     return 1
   fi
 

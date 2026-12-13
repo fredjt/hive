@@ -118,6 +118,14 @@ case "${STUB_MODE:-noop}" in
       exit 1
     fi
     ;;
+  fail-engineer)
+    # G4: the engineer spawn exits non-zero (a failed run, not a bounce)
+    # on every pass — the failure-bounce must count toward the cap.
+    if [ "$HIVE_AGENT" = "ic-engineer" ]; then
+      log "STUB: engineer spawn failing on purpose"
+      exit 1
+    fi
+    ;;
   bounce)
     if printf '%s' "$PROMPT" | grep -q -- "--- STAGE: verify"; then
       bash "$SKILL_DIR/lib/tools/ticket-bounce.sh" "$HIVE_DEPT" "$HIVE_TICKET" \
@@ -1641,3 +1649,89 @@ class TestHardlinkBaseContract:
             "the per-test copy was not stubbed — the denylist copy of "
             "agent-spawn.sh is missing (the stub write would then hit "
             "the shared inode)")
+
+
+# ── G4: stranded in-progress tickets (overnight run 2026-12-12) ──────
+
+def test_in_progress_zero_bounce_ticket_is_re_picked(tmp_path):
+    """G4 (the overnight run stranded two tickets in in-progress with
+    bounce_count=0 — one interrupted by a halt, one bounced by a failed
+    engineer spawn — while the sprint advanced past them): the old
+    priority-2 picker read head -1 per dept and required bounce_count >
+    0, so a zero-count in-progress ticket was invisible forever. The
+    picker now takes ANY in-progress ticket — the runner is serial, so
+    in-progress at pick time is always stale state that must be
+    re-processed."""
+    h = LifecycleHarness(tmp_path, mode="noop")
+    ip_dir = (h.project / ".company" / "departments" / DEPT / "tickets"
+              / "in-progress")
+    ip_dir.mkdir(parents=True, exist_ok=True)
+    (ip_dir / f"{TICKET}.json").write_text(_ticket_json("in-progress"))
+
+    r = h.run()
+
+    # The ticket was picked and processed (spawns happened), then left
+    # in-progress by the bounce/safety-valve machinery — never stranded.
+    assert "ticket=" + TICKET in h.spawn_log.read_text(), (
+        "the zero-bounce in-progress ticket was never picked\n"
+        f"stderr: {r.stderr[-600:]}")
+    assert h.ticket_at("in-progress") is None, (
+        "ticket stranded in in-progress — the picker did not re-pick it")
+    assert h.ticket_at("backlog") is not None, (
+        "deferred ticket not in backlog\n"
+        f"stderr: {r.stderr[-600:]}")
+
+
+def test_zero_bounce_first_ticket_does_not_mask_bounced_sibling(tmp_path):
+    """G4: the old picker's head -1 + bounce_count>0 test also made a
+    zero-count FIRST ticket mask bounced siblings in the same department
+    (the department was skipped entirely). The picker now scans every
+    in-progress ticket in sort order."""
+    h = LifecycleHarness(tmp_path, mode="noop")
+    ip_dir = (h.project / ".company" / "departments" / DEPT / "tickets"
+              / "in-progress")
+    ip_dir.mkdir(parents=True, exist_ok=True)
+    (ip_dir / "TICK-1.json").write_text(_ticket_json("in-progress"))
+    second = json.loads(_ticket_json("in-progress"))
+    second["id"] = "TICK-2"
+    second["bounce_count"] = 2
+    (ip_dir / "TICK-2.json").write_text(json.dumps(second, indent=2))
+
+    r = h.run()
+
+    # TICK-1 sorts first with bc=0 — the old picker skipped the whole
+    # department on it and never saw the bounced TICK-2 behind it. Now
+    # the first in-progress ticket is picked and processed.
+    assert "ticket=TICK-1" in h.spawn_log.read_text(), (
+        "the department was still skipped — the head -1 / bounce_count>0 "
+        f"masking is not fixed\nstderr: {r.stderr[-600:]}")
+
+
+def test_engineer_crash_counts_toward_the_bounce_cap(tmp_path):
+    """G4: the engineer-failure bounce (spawn exit != 0) never
+    incremented bounce_count, so a persistently failing engineer never
+    reached the per-ticket cap — the increment was always meant to feed
+    it (the verifier-crash path and the item-7 no-commit bounce both
+    do). With a cap of 2 the second failure bounces the ticket to
+    backlog with the engineer-crash reason."""
+    h = LifecycleHarness(tmp_path, mode="fail-engineer",
+                         with_code_branch=True)
+    ticket_file = (h.project / ".company" / "departments" / DEPT / "tickets"
+                   / "sprint-current" / f"{TICKET}.json")
+    ticket_file.write_text(_ticket_json("sprint-current"))
+
+    r = h.run(extra_env={"HIVE_MAX_VERIFICATION_BOUNCES": "2",
+                         "HIVE_MAX_LOOP_ITERATIONS": "10"})
+
+    # The failing engineer is re-picked and bounces on every pass...
+    assert r.stderr.count("engineer failed (exit=") >= 2, (
+        "engineer crash was not re-processed\n"
+        f"stderr: {r.stderr[-600:]}")
+    # ...and the counted failures reach the cap with their own reason.
+    assert "bounce limit exceeded" in r.stderr \
+        and "engineer-crash" in r.stderr, (
+        "the engineer-failure bounce did not count toward the cap\n"
+        f"stderr: {r.stderr[-800:]}")
+    assert h.ticket_at("backlog") is not None, (
+        "capped ticket not deferred to backlog\n"
+        f"stderr: {r.stderr[-600:]}")
