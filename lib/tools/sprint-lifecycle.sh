@@ -624,7 +624,20 @@ runs next automatically."
     EC=$?
     round_entry "plan-ceo" "ceo" "executive" "CEO" "" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
     if [ $EC -ne 0 ]; then
-      log "CEO plan failed (exit=$EC), continuing without direction"
+      # H2 (2026-12-13 field run): a non-zero exit does NOT mean the
+      # direction is missing — the field shape was a false
+      # sandbox-violation verdict AFTER the direction file was written
+      # and stamped, and every VP planned from it. Say what is true:
+      # the exit code (which stands in the round entry) and whether the
+      # direction file the VPs will plan from exists.
+      local DIR_ON_FAIL
+      DIR_ON_FAIL=$(ss_get_field .ceo_direction_path 2>/dev/null || true)
+      if [ -n "$DIR_ON_FAIL" ] && [ "$DIR_ON_FAIL" != "null" ] \
+         && [ -f "$DIR_ON_FAIL" ]; then
+        log "CEO plan spawn exited $EC, but the direction file is complete at ${DIR_ON_FAIL} — VPs plan from it; the exit code stands in the round entry"
+      else
+        log "CEO plan failed (exit=$EC), continuing without direction"
+      fi
       llm_outage_note_failure "$LOG_TO" "${1:-ceo-plan}" "$EC"
       return 0
     fi

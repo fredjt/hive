@@ -246,6 +246,19 @@ if [ "$HIVE_AGENT" = "ceo" ] && [ "${STUB_MODE:-noop}" != "ceo-noop" ]; then
   printf '%s' '{"rationale":"stub direction","departments":{"backend":{"direction":"stub focus","seed_tickets":[]}}}' \
     | bash "$SKILL_DIR/lib/tools/sprint-direction-write.sh" >> "$AGENT_SPAWN_LOG" 2>&1 || true
 fi
+case "${STUB_MODE:-noop}" in
+  ceo-fail-with-direction)
+    # H2 regression shape (2026-12-13 field run): the direction file is
+    # written and stamped, then the spawn STILL exits non-zero (in the
+    # field: a false sandbox-violation verdict; any non-zero verdict
+    # has this shape). The runner must not claim the direction is
+    # missing.
+    if [ "$HIVE_AGENT" = "ceo" ]; then
+      log "STUB: ceo exiting non-zero AFTER writing the direction"
+      exit 1
+    fi
+    ;;
+esac
 echo "{\"type\": \"result\", \"is_error\": false, \"subtype\": \"final\", \"num_turns\": 1, \"num_actions\": $STUB_NA, \"result\": \"stub\"}"
 exit 0
 '''
@@ -1735,6 +1748,31 @@ def test_engineer_crash_counts_toward_the_bounce_cap(tmp_path):
     assert h.ticket_at("backlog") is not None, (
         "capped ticket not deferred to backlog\n"
         f"stderr: {r.stderr[-600:]}")
+
+
+def test_ceo_spawn_failure_with_complete_direction_says_so(tmp_path):
+    """Regression (2026-12-13 field run, fresh company on hive-test): the
+    CEO spawn exited 1 on a FALSE sandbox-violation verdict AFTER writing
+    and stamping a valid direction file. The runner logged "CEO plan
+    failed (exit=1), continuing without direction" — factually wrong (the
+    direction existed and every VP planned from it) and it buried the
+    real story. When the spawn exits non-zero but the direction file is
+    complete, the log must say so; the round entry stays failed (the exit
+    code is a fact) and the sprint proceeds with the direction."""
+    h = LifecycleHarness(tmp_path, mode="ceo-fail-with-direction")
+    # No tickets in this fixture, so the runner reaches its by-design IDLE
+    # state (polls forever, no exit) right after the ceo-plan verdict —
+    # the verdict is already on the log by then, so a bounded run that
+    # times out still carries the lines under test.
+    try:
+        r = h.run(timeout=30)
+        out = (r.stdout or "") + (r.stderr or "")
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or b""
+        if isinstance(out, bytes):
+            out = out.decode(errors="replace")
+    assert "continuing without direction" not in out, out[-800:]
+    assert "direction file is complete" in out, out[-800:]
 
 
 def test_every_agent_spawn_site_exports_hive_agent_log():
