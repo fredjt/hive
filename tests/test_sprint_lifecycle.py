@@ -1735,3 +1735,23 @@ def test_engineer_crash_counts_toward_the_bounce_cap(tmp_path):
     assert h.ticket_at("backlog") is not None, (
         "capped ticket not deferred to backlog\n"
         f"stderr: {r.stderr[-600:]}")
+
+
+def test_every_agent_spawn_site_exports_hive_agent_log():
+    """Static guard (H1 companion): every agent-spawn.sh invocation in
+    sprint-lifecycle.sh appends the spawn's stdout to a .company log
+    (logs/ceo.log, logs/vp-<dept>.log, releases/…-verify.log, …) and must
+    pass HIVE_AGENT_LOG so the harness excludes that runner-side append
+    from its before/after .company mutation diff. Without it the append
+    races the snapshot window and is blamed on the agent's command — the
+    2026-12-13 false sandbox-violation that failed a complete CEO plan.
+    A new spawn site added without the export fails this guard."""
+    text = (INSTALL_DIR / "lib" / "tools" / "sprint-lifecycle.sh").read_text()
+    n_spawn = text.count("lib/core/agent-spawn.sh")
+    n_export = text.count("HIVE_AGENT_LOG=")
+    assert n_spawn >= 9, f"expected >=9 spawn sites, found {n_spawn}"
+    assert n_spawn == n_export, (
+        f"{n_spawn} agent-spawn.sh sites but {n_export} HIVE_AGENT_LOG "
+        "exports — a spawn site appends to a .company log the harness "
+        "would blame on the agent's own command"
+    )

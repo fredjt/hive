@@ -453,13 +453,23 @@ def run_shell_command(cmd_line: str, cwd: str | None = None,
         # spawn's own stream file is harness telemetry, not a command
         # mutation: exclude exactly that path (HIVE_STREAM_FILE, set by
         # agent-spawn.sh).
-        own_stream = os.environ.get("HIVE_STREAM_FILE")
-        if own_stream and company:
+        # H1 (2026-12-13 field run): the sprint runner ALSO appends the
+        # same stdout to a per-agent log under .company/logs/ (ceo.log,
+        # vp-<dept>.log, releases/…-verify.log) via HIVE_AGENT_LOG. That
+        # append lands in the same async window as the tee above and, for
+        # a fast bash block, fell between the two snapshots and was blamed
+        # on the agent's command — a complete CEO plan judged
+        # sandbox-violation over a read-only `cat`. Same telemetry, same
+        # path-exact exclusion; any OTHER .company write is still flagged.
+        for _tel_var in ("HIVE_STREAM_FILE", "HIVE_AGENT_LOG"):
+            _tel = os.environ.get(_tel_var)
+            if not _tel or not company:
+                continue
             try:
-                rel = os.path.relpath(own_stream, company)
-                mutated = [m for m in mutated if m != rel]
+                rel = os.path.relpath(_tel, company)
             except ValueError:
-                pass  # different drive (Windows) — cannot relativize
+                continue  # different drive (Windows) — cannot relativize
+            mutated = [m for m in mutated if m != rel]
         if mutated:
             out["company_mutated"] = mutated
             if SANCTIONED_SCRIPT_RE.search(cmd_line):

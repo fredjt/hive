@@ -618,6 +618,7 @@ runs next automatically."
     LINES_BEFORE=$([ -f "$LOG_TO" ] && wc -l < "$LOG_TO" || echo 0)
     round_entry "plan-ceo" "ceo" "executive" "CEO" "" "running" 2>/dev/null || true
     HIVE_AGENT="ceo" HIVE_DEPT="executive" HIVE_ROLE="CEO" HIVE_TICKET="" \
+    HIVE_AGENT_LOG="$LOG_TO" \
     bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
       9<&- >> "$LOG_TO" 2>&1
     EC=$?
@@ -713,6 +714,7 @@ After filing/refining, EXIT. Sprint-fill and ticket processing run next."
       VPLINES_BEFORE=$([ -f "$LOG_TO" ] && wc -l < "$LOG_TO" || echo 0)
       round_entry "plan-vp" "$agent" "$dept" "VP" "" "running" 2>/dev/null || true
       HIVE_AGENT="$agent" HIVE_DEPT="$dept" HIVE_ROLE="VP" HIVE_TICKET="" \
+      HIVE_AGENT_LOG="$LOG_TO" \
       bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
         9<&- >> "$LOG_TO" 2>&1
       VPEC=$?
@@ -891,6 +893,7 @@ After committing the failing test, EXIT. The engineer will run next.$FRESH_HINT"
 
     round_entry "tdd-red" "ic-tester" "$dept" "IC-Tester" "$ticket" "running" 2>/dev/null || true
     HIVE_AGENT="ic-tester" HIVE_DEPT="$dept" HIVE_ROLE="IC-Tester" HIVE_TICKET="$ticket" \
+    HIVE_AGENT_LOG="$LOG_TO" \
     bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
       9<&- >> "$LOG_TO" 2>&1
     EC=$?
@@ -1058,6 +1061,7 @@ After exit 0, this script will:
 
   round_entry "tdd-green" "$AGENT" "$dept" "IC" "$ticket" "running" 2>/dev/null || true
   HIVE_AGENT="$AGENT" HIVE_DEPT="$dept" HIVE_ROLE="IC" HIVE_TICKET="$ticket" \
+  HIVE_AGENT_LOG="$LOG_TO" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
@@ -1242,6 +1246,7 @@ After approve or bounce, EXIT. This script handles the status move."
 
   round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "running" 2>/dev/null || true
   HIVE_AGENT="$VERIF_AGENT" HIVE_DEPT="$dept" HIVE_ROLE="Verification-IC" HIVE_TICKET="$ticket" \
+  HIVE_AGENT_LOG="$LOG_TO" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
@@ -1365,6 +1370,7 @@ This script moves the ticket to in-review."
   # the per-ticket record the dashboard reads for "who worked this ticket".
   round_entry "$(ss_get_stage)" "ic-admin" "$dept" "IC-Admin" "$ticket" "running" 2>/dev/null || true
   HIVE_AGENT="ic-admin" HIVE_DEPT="$dept" HIVE_ROLE="IC-Admin" HIVE_TICKET="$ticket" \
+  HIVE_AGENT_LOG="$LOG_TO" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
@@ -1466,6 +1472,7 @@ After approve or bounce, EXIT. This script handles the status move."
 
   round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "running" 2>/dev/null || true
   HIVE_AGENT="$VERIF_AGENT" HIVE_DEPT="$dept" HIVE_ROLE="Verification-IC" HIVE_TICKET="$ticket" \
+  HIVE_AGENT_LOG="$LOG_TO" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
@@ -1759,6 +1766,7 @@ run_release_verify() {
 
   round_entry "release-verify" "release-ic" "executive" "Release-IC" "" "running" 2>/dev/null || true
   HIVE_AGENT="release-ic" HIVE_DEPT="executive" HIVE_ROLE="Release-IC" HIVE_TICKET="" \
+  HIVE_AGENT_LOG="$VERIFY_LOG_PATH" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$VERIFY_LOG_PATH" 2>&1
   local RIC_EC=$?
@@ -1896,6 +1904,7 @@ After writing, EXIT."
   round_entry "vp-review" "$agent" "$dept" "VP" "" "running" 2>/dev/null || true
   VP_RC=0
   HIVE_AGENT="$agent" HIVE_DEPT="$dept" HIVE_ROLE="VP" HIVE_TICKET="" \
+  HIVE_AGENT_LOG="$LOG_TO" \
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1 || VP_RC=$?
   round_entry "vp-review" "$agent" "$dept" "VP" "" \

@@ -27,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -214,6 +215,82 @@ class TestSnapshotBackstop:
         # for a blocked command the snapshot must not run.
         assert not res["ok"]
         assert "company_mutated" not in res
+
+
+# ---------------------------------------------------------------------------
+# 2b. Backstop vs. harness-owned concurrent writers (the tee race)
+# ---------------------------------------------------------------------------
+
+class TestHarnessTelemetryRace:
+    """Regression (2026-12-13 field run, fresh company on hive-test):
+    the sprint runner appends each spawn's stdout to a per-agent log
+    under .company/logs/ (logs/ceo.log, logs/vp-<dept>.log, ...) and the
+    spawn wrapper tees the same stream into logs/streams/<id>.jsonl. Both
+    writers land asynchronously AFTER the harness prints the tool_use line
+    for a bash block — so for a fast block the append falls between
+    run_shell_command's before/after .company snapshots and gets blamed on
+    the agent's command. The CEO's read-only `cat` of the default config
+    came back sandbox-violation, the whole plan run was judged failed
+    (is_error, exit 1) even though the direction file was written and
+    valid, and the runner logged "continuing without direction".
+
+    The stream file is already excluded via HIVE_STREAM_FILE (the
+    2026-11-08 CI flake, same race, same fix). The runner-side per-agent
+    log is excluded the same way via HIVE_AGENT_LOG — and only that path:
+    any OTHER concurrent .company write (a daemon's, a rogue command's)
+    must still be flagged."""
+
+    def _append_mid_block(self, path, delay=0.25, block=0.9):
+        def writer():
+            time.sleep(delay)
+            with open(path, "a") as f:
+                f.write('{"type": "tool_result", "tool": "bash"}\n')
+        t = threading.Thread(target=writer)
+        t.start()
+        res = H.run_shell_command(f"sleep {block}", company_dir=self.company)
+        t.join()
+        return res
+
+    def test_runner_agent_log_append_is_not_a_violation(
+            self, company, tmp_path, monkeypatch):
+        agent_log = Path(company) / "logs" / "ceo.log"
+        agent_log.parent.mkdir(parents=True, exist_ok=True)
+        agent_log.write_text("")
+        monkeypatch.setenv("HIVE_AGENT_LOG", str(agent_log))
+        self.company = company
+        res = self._append_mid_block(agent_log)
+        assert "company_mutated" not in res, (
+            f"the runner's own append to {agent_log.name} was blamed on "
+            f"the agent's read-only block: {res.get('company_mutated')}"
+        )
+
+    def test_stream_file_append_still_excluded(
+            self, company, tmp_path, monkeypatch):
+        # The pre-existing exclusion must keep working alongside the new
+        # one (both env vars can be set at once in a real spawn).
+        stream = Path(company) / "logs" / "streams" / "spawn-x.jsonl"
+        stream.parent.mkdir(parents=True, exist_ok=True)
+        stream.write_text("")
+        monkeypatch.setenv("HIVE_STREAM_FILE", str(stream))
+        self.company = company
+        res = self._append_mid_block(stream)
+        assert "company_mutated" not in res, res.get("company_mutated")
+
+    def test_unrelated_concurrent_write_still_flagged(
+            self, company, tmp_path, monkeypatch):
+        # Control: the exclusion is path-exact. A daemon write to any
+        # OTHER .company path during the block is still a flagged
+        # mutation — the backstop does not go blind.
+        health = Path(company) / "logs" / "health.log"
+        health.parent.mkdir(parents=True, exist_ok=True)
+        health.write_text("")
+        monkeypatch.delenv("HIVE_AGENT_LOG", raising=False)
+        monkeypatch.delenv("HIVE_STREAM_FILE", raising=False)
+        self.company = company
+        res = self._append_mid_block(health)
+        assert res.get("company_mutated") == ["logs/health.log"], (
+            f"an unrelated concurrent .company write went unflagged: {res}"
+        )
 
 
 # ---------------------------------------------------------------------------
