@@ -298,3 +298,50 @@ def test_parse_correction_shows_standard_form_first():
     p = HARNESS.PARSE_CORRECTION
     assert p.index("```bash\n<your command>\n```") < p.index("```bash: <cmd>```"), \
         "standard form must be listed first in the correction"
+
+
+# ── G2: quoted values, unparseable fragments, dropped markup ─────────
+
+def test_quoted_comma_value_stays_one_argument():
+    """G2: a value containing commas (properly quoted) must not be split
+    mid-value — the old plain split cut it and called the tool with
+    silently truncated args."""
+    acts = HARNESS.parse_actions(
+        '```mcp\nticket_move(ticket=IT-9, to=done, '
+        'description="fix A, B and C")\n```')
+    mcp = [a for a in acts if a["type"] == "mcp"]
+    assert len(mcp) == 1, acts
+    assert mcp[0]["name"] == "ticket_move"
+    assert mcp[0]["args"]["description"] == "fix A, B and C", mcp[0]
+    assert mcp[0]["args"]["ticket"] == "IT-9", mcp[0]
+    assert not [a for a in acts if a["type"] == "mcp-parse-failed"], acts
+
+
+def test_unparsable_fragment_becomes_a_parse_failure_not_a_call():
+    """G2: a fragment that is not key=value means the block did not
+    parse — the tool must NOT be called with the truncated prefix; the
+    mcp-parse-failed sentinel feeds the model a correction instead."""
+    acts = HARNESS.parse_actions(
+        "```mcp\nticket_move(foreign garbage, to=done)\n```")
+    assert not [a for a in acts if a["type"] == "mcp"], acts
+    failed = [a for a in acts if a["type"] == "mcp-parse-failed"]
+    assert len(failed) == 1, acts
+    assert "foreign garbage" in failed[0]["reason"], failed[0]
+
+
+def test_xml_markup_inside_mcp_fence_is_a_parse_failure():
+    """G2 (field run: FINANCE turns carried < tool_call>-style XML
+    inside mcp fences — no tool_name(args) match, and the block
+    vanished). It must surface as a parse failure, never disappear."""
+    acts = HARNESS.parse_actions(
+        '```mcp\n< tool_call>\n< function=mcp>\n'
+        '< parameter=name value="ticket_create"\n</ tool_call>\n```')
+    assert not [a for a in acts if a["type"] == "mcp"], acts
+    failed = [a for a in acts if a["type"] == "mcp-parse-failed"]
+    assert len(failed) == 1, acts
+
+
+def test_empty_mcp_block_is_not_a_parse_failure():
+    """An empty ```mcp fence carries no intent — no sentinel, no call."""
+    acts = HARNESS.parse_actions("```mcp\n```")
+    assert acts == [], acts

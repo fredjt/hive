@@ -1055,6 +1055,21 @@ def run_agent(
                 print(json.dumps({"type": "tool_result", "tool": tool_name,
                                   "ok": bool(result.get("ok")),
                                   "response": response_text[:8000]}))
+            elif action["type"] == "mcp-parse-failed":
+                # G2: the block did not parse — never call the tool with
+                # silently truncated args. Emit the warning and feed the
+                # model a correction INSTEAD of a tool result; the call
+                # never reached the server.
+                print(json.dumps({"type": "parse-warning",
+                                  "turn": num_turns + 1,
+                                  "reason": action.get("reason", ""),
+                                  "text": action.get("raw", "")[:500]}))
+                action_results.append(
+                    "MCP call NOT executed — the block failed to parse ("
+                    + action.get("reason", "unknown")
+                    + "). Nothing in it ran. Re-issue it in exactly this "
+                    'form:\n```mcp\ntool_name(arg=value, '
+                    'arg2="value with, commas")\n```')
 
         if exit_code is not None:
             print(json.dumps({"type": "tool_use", "tool": "bash",
@@ -1247,34 +1262,92 @@ def _normalize_tool_name(name: str) -> str:
     return re.sub(r'^mcp__[A-Za-z0-9_-]+__', '', name)
 
 
+def _split_top_level_args(args_str: str) -> list[str]:
+    """G2: split a key=value argument string on commas that sit OUTSIDE
+    quotes and brackets, so description="alpha, beta" stays ONE pair
+    (the old plain split cut it mid-value and called the tool with
+    silently truncated args). An unterminated quote swallows the rest —
+    the caller validates the fragments either way."""
+    pairs: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    depth = 0
+    for ch in args_str:
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            pairs.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    pairs.append("".join(buf))
+    return pairs
+
+
 def _append_mcp_action(actions: list, mcp_block: str) -> None:
     """Parse one tool_name(args) call from an mcp: block and append it to
     actions (shared by all three block forms — C1 / item 1). A prefixed
     name (mcp__hive__tool) is normalized to the plain registered name
-    (item 2)."""
+    (item 2). G2: a block that yields no parsable call appends an
+    "mcp-parse-failed" sentinel instead of vanishing — the run loop feeds
+    the model a correction, never a silent drop."""
+    block = mcp_block.strip()
+    if not block:
+        return
     # Parse tool_name(args)
     mcp_match = re.match(r'(\w+)\((.*)\)', mcp_block)
-    if mcp_match:
-        name = _normalize_tool_name(mcp_match.group(1))
-        args_str = mcp_match.group(2)
-        try:
-            args = json.loads("{" + args_str + "}")
-        except json.JSONDecodeError:
-            # Try to parse as key=value pairs
-            args = {}
-            for pair in args_str.split(","):
-                pair = pair.strip()
-                if "=" in pair:
-                    k, v = pair.split("=", 1)
-                    k = k.strip().strip('"').strip("'")
-                    v = v.strip().strip('"').strip("'")
-                    # Try to parse value as JSON
-                    try:
-                        v = json.loads(v)
-                    except (json.JSONDecodeError, ValueError):
-                        pass
-                    args[k] = v
-        actions.append({"type": "mcp", "name": name, "args": args})
+    if not mcp_match:
+        # G2 (overnight run 2026-12-12: FINANCE-0002's turns carried
+        # < tool_call>-style XML inside mcp fences — the regex matched
+        # nothing and the call vanished in silence).
+        actions.append({"type": "mcp-parse-failed",
+                        "raw": block[:200],
+                        "reason": "no tool_name(args) call found in block"})
+        return
+    name = _normalize_tool_name(mcp_match.group(1))
+    args_str = mcp_match.group(2)
+    try:
+        args = json.loads("{" + args_str + "}")
+    except json.JSONDecodeError:
+        # Try to parse as key=value pairs (top-level commas only — G2).
+        args = {}
+        bad: list[str] = []
+        for pair in _split_top_level_args(args_str):
+            pair = pair.strip()
+            if not pair:
+                continue
+            if "=" not in pair:
+                bad.append(pair)
+                continue
+            k, v = pair.split("=", 1)
+            k = k.strip().strip('"').strip("'")
+            v = v.strip().strip('"').strip("'")
+            # Try to parse value as JSON
+            try:
+                v = json.loads(v)
+            except (json.JSONDecodeError, ValueError):
+                pass
+            args[k] = v
+        if bad:
+            # A fragment that is not key=value means the block did not
+            # parse — NEVER call the tool with silently truncated args.
+            actions.append({"type": "mcp-parse-failed",
+                            "raw": block[:200],
+                            "reason": "unparseable argument fragment(s): "
+                                      + ", ".join(bad)[:120]})
+            return
+    actions.append({"type": "mcp", "name": name, "args": args})
 
 
 # ---------------------------------------------------------------------------
