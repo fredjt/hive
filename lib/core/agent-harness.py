@@ -1071,6 +1071,24 @@ def run_agent(
                     'form:\n```mcp\ntool_name(arg=value, '
                     'arg2="value with, commas")\n```')
 
+        # G3 (overnight run 2026-12-12: vp-it's turns mixed ```mcp blocks
+        # with < tool_call>-style markup; the markup portion was dropped
+        # in silence and the run continued as if those calls had run):
+        # near-miss markup ALONGSIDE real actions means part of the reply
+        # was discarded — say so, or the model plans on calls that never
+        # happened. Zero-action turns with markup are handled by C2 above.
+        if _near_miss_command_intent(assistant_text):
+            print(json.dumps({"type": "parse-warning",
+                              "turn": num_turns + 1,
+                              "reason": "dropped-markup-in-mixed-turn",
+                              "text": assistant_text[:500]}))
+            action_results.append(
+                "NOTE: part of your last reply used tool-call-style markup "
+                "the harness cannot parse — any calls inside it did NOT "
+                "execute; only the fenced ```bash / ```mcp blocks ran. "
+                "Re-issue any intended call from the dropped markup in the "
+                "canonical fence form.")
+
         if exit_code is not None:
             print(json.dumps({"type": "tool_use", "tool": "bash",
                               "args": {"command": f"exit {exit_code}"}}))

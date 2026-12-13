@@ -113,16 +113,27 @@ class _ResolvingLLM(BaseHTTPRequestHandler):
     mode = "broken"
     correct_block = ""
     marker_file = None
+    mixed_block = ""
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length) or b"{}")
+        if not hasattr(self.server, "requests"):
+            self.server.requests = []
+        self.server.requests.append(body)
         text = "\n".join(
             m.get("content", "") for m in body.get("messages", [])
             if isinstance(m.get("content"), str))
         if self.mode == "prose":
             content = ("All done with the analysis. No further action "
                        "needed.")
+        elif self.mode == "mixed":
+            # G3: a REAL bash block + dropped XML markup in one reply;
+            # after its Action results the model finishes.
+            if "Action results:" in text:
+                content = "Done."
+            else:
+                content = self.mixed_block
         elif "I could not parse that command" in text:
             if "Action results:" in text:
                 content = "Done."
@@ -224,4 +235,52 @@ def test_plain_prose_final_has_zero_actions(tmp_path):
         assert result.get("subtype") == "final"
         assert result.get("num_actions") == 0, result
     finally:
+        server.shutdown()
+
+
+def test_mixed_turn_dropped_markup_is_fed_back(tmp_path):
+    """G3 (overnight run 2026-12-12: vp-it's turns mixed a real fenced
+    block with < tool_call>-style markup): the parseable block executed,
+    but the markup portion was dropped IN SILENCE — the model kept
+    planning on calls that never ran. The run must emit a parse-warning
+    (reason dropped-markup-in-mixed-turn) and feed the model a note
+    that the dropped calls did NOT execute."""
+    _ResolvingLLM.mode = "mixed"
+    marker = tmp_path / "mixed-marker.txt"
+    _ResolvingLLM.mixed_block = (
+        "Running the check now.\n\n"
+        "```bash\necho mixed-turn-ok > %s\n```\n\n"
+        "< tool_call>\n< function=mcp>\n"
+        '< parameter=name value="ticket_create"\n'
+        "</ tool_call>") % shlex.quote(str(marker))
+    base_url, server = _start_stub(_ResolvingLLM)
+    try:
+        proc, events, last = _run_harness(base_url, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+
+        # The real block executed; the run did not fail.
+        assert marker.exists(), "the fenced bash block never executed"
+        assert marker.read_text().strip() == "mixed-turn-ok"
+        result = json.loads(last)
+        assert result.get("is_error") is False, result
+        assert result.get("num_actions", 0) >= 1, result
+
+        # The dropped markup was REPORTED, not swallowed.
+        warnings = [e for e in events if e.get("type") == "parse-warning"]
+        assert len(warnings) == 1, (
+            f"expected one parse-warning, got {warnings}\n{proc.stdout[-600:]}")
+        assert warnings[0].get("reason") == "dropped-markup-in-mixed-turn", \
+            warnings[0]
+
+        # And the model was told the XML calls did NOT run.
+        reqs = getattr(server, "requests", [])
+        assert len(reqs) >= 2, "the run stopped before a second turn"
+        turn2 = "\n".join(
+            m.get("content", "") for m in reqs[1].get("messages", [])
+            if isinstance(m.get("content"), str))
+        assert "did NOT" in turn2 and "markup" in turn2, turn2[-800:]
+        assert "canonical fence form" in turn2, turn2[-800:]
+    finally:
+        _ResolvingLLM.mode = "broken"
+        _ResolvingLLM.mixed_block = ""
         server.shutdown()
