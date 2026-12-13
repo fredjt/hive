@@ -421,6 +421,13 @@ class TestQuotedProjectPaths:
         proj = tmp_path / "My Projects" / "app"
         dist = proj / "dist"
         dist.mkdir(parents=True)
+        # F11: the fixture needs a DETECTED, PASSING test framework so the
+        # run reaches the release-metadata block this test is about — a
+        # framework-less project now exits 4 (NO-TESTS) before stamping.
+        (proj / "pytest.ini").write_text("[pytest]\n")
+        (proj / "tests").mkdir()
+        (proj / "tests" / "test_smoke.py").write_text(
+            "def test_smoke():\n    assert True\n")
         sprints = proj / ".company" / "sprints"
         sprints.mkdir(parents=True)
         (sprints / "current.json").write_text(json.dumps({
@@ -463,6 +470,13 @@ class TestQuotedProjectPaths:
                               ) -> tuple[dict, str]:
             proj = tmp_path / subdir
             proj.mkdir(parents=True)
+            # F11: a detected, PASSING framework so the run reaches the
+            # metadata block whose header this test inspects (a
+            # framework-less project now exits 4 NO-TESTS first).
+            (proj / "pytest.ini").write_text("[pytest]\n")
+            (proj / "tests").mkdir()
+            (proj / "tests" / "test_smoke.py").write_text(
+                "def test_smoke():\n    assert True\n")
             if version_file is not None:
                 (proj / "VERSION").write_text(version_file)
             sprints = proj / ".company" / "sprints"
@@ -518,6 +532,51 @@ class TestQuotedProjectPaths:
                                           preset_version="0.7.4")
         assert rel2.get("version") == "0.7.4", rel2
         assert _label(header2) == "v0.7.4", header2
+
+    def test_release_test_suite_no_framework_is_not_a_pass(self, tmp_path):
+        """F11 (overnight run 2026-12-12): a project with NO test framework
+        fell through to `PASS` with a log line nobody gated on — an untested
+        build sailed through build-and-test with zero test evidence and got
+        stamped with a tarball for release-publish to ship. NO-TESTS is now
+        a terminal verdict: exit 4 BEFORE the release-metadata block, so
+        nothing is stamped and sprint-lifecycle.sh reads the non-zero exit
+        as build-and-test FAIL (retry-capped bugfix cycle). The IT-0004
+        agent made this edit in the field install; this ports it to the
+        repo (finding #9)."""
+        proj = tmp_path / "bare"
+        proj.mkdir()
+        dist = proj / "dist"
+        dist.mkdir()
+        (dist / "app-1.0.0.tar.gz").write_bytes(b"tarball payload")
+        sprints = proj / ".company" / "sprints"
+        sprints.mkdir(parents=True)
+        (sprints / "current.json").write_text(json.dumps({
+            "sprint_id": "sprint-test",
+            "stage": "build-and-test",
+            "release": {"version": "1.2.3"},
+        }, indent=2))
+        r = run_script(f"{SCRIPTS_DIR}/release-test-suite.sh", [str(proj)],
+                       env={"COMPANY_DIR": str(proj / ".company")},
+                       timeout=60)
+        assert r.returncode == 4, (
+            f"NO-TESTS must exit 4, got {r.returncode}\n"
+            f"{r.stdout}\n{r.stderr}")
+        assert "NO-TESTS" in r.stderr, r.stderr
+        # The verdict is in the test log too.
+        logs = list((proj / ".company" / "releases").glob("*.log"))
+        assert logs, "no test log written"
+        body = logs[0].read_text()
+        assert "no test framework detected" in body
+        assert "refusing PASS verdict" in body
+        # Nothing stamped for release-publish: the metadata block never ran.
+        state = json.loads((sprints / "current.json").read_text())
+        rel = state.get("release", {})
+        assert "tarball" not in rel, rel
+        # test_log IS stamped — early (before the run), it points at the
+        # NO-TESTS evidence log the bugfix cycle and operators read. What
+        # must NOT be stamped is what release-publish consumes: tarball /
+        # sha256 (asserted above); the metadata block never ran.
+        assert rel.get("test_log"), rel
 
 
 class TestGitWorktreeCreate:

@@ -1621,10 +1621,20 @@ RELEASE_BLOCKED=0
 
 # Build-and-test
 log "build-and-test: running release test suite"
-if bash "$SKILL_DIR/lib/tools/release-test-suite.sh" "$PROJECT_ROOT"; then
+# F11: capture the exit code so the NO-TESTS verdict (4 — no test framework
+# detected, zero test evidence) logs distinctly from a real failure (1).
+# Both take the same FAIL path below; the distinct line is for the operator
+# reading sprint-lifecycle.log.
+BTS_RC=0
+bash "$SKILL_DIR/lib/tools/release-test-suite.sh" "$PROJECT_ROOT" || BTS_RC=$?
+if [ "$BTS_RC" -eq 0 ]; then
   log "build-and-test PASS"
 else
-  log "build-and-test FAIL"
+  if [ "$BTS_RC" -eq 4 ]; then
+    log "build-and-test NO-TESTS (no test framework detected — no test evidence)"
+  else
+    log "build-and-test FAIL (exit=$BTS_RC)"
+  fi
   ss_inc_release_retry
   RETRY=$(ss_get_field .release_retry_count)
   if [ "$RETRY" -gt "$MAX_RELEASE_RETRIES" ]; then

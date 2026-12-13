@@ -9,14 +9,20 @@ set -uo pipefail
 # test runs are consistent).
 #
 # Exit codes:
-#   0  test suite passed (or no test framework detected — treated as PASS
-#      with a warning, since the absence of tests can't fail what doesn't
-#      exist; the release-ic stage will catch this in adversarial review)
+#   0  test suite passed
 #   1  test suite failed (actual test failures)
 #   2  bad usage / missing project root
 #   3  resource-killed (timed out or OOM'd by memory limit — logged to
 #      test log with details; sprint-lifecycle treats same as exit 1 for
 #      retry cap purposes but the log clearly signals a resource issue)
+#   4  NO-TESTS — no test framework detected, so nothing ran. This is NOT a
+#      pass. The exit code is not a claim about the tests, it is a claim that
+#      the build-and-test gate ran clean; when no suite was found it did not
+#      run, and sprint-lifecycle.sh would carry an untested build straight
+#      through release-verify into release-publish on zero test evidence.
+#      (IT-0004. Previously this fell through to `PASS` with a log line
+#      nobody gates on; "the absence of tests can't fail what doesn't exist"
+#      is true but irrelevant — the gate never ran.)
 
 PROJECT_ROOT="${1:-${PROJECT_ROOT:-$PWD}}"
 PROJECT_ROOT="$(cd "$PROJECT_ROOT" 2>/dev/null && pwd)" || { echo "release-test-suite: bad project root" >&2; exit 2; }
@@ -117,7 +123,16 @@ elif [ -f "$PROJECT_ROOT/CMakeLists.txt" ]; then
 fi
 
 if [ -z "$TEST_CMD" ]; then
-  echo "[$(ts)] no test framework detected — skipping test run (release-ic will flag this)" | tee -a "$LOG" >&2
+  # IT-0004: no framework detected => no test evidence => no PASS verdict.
+  # Terminal branch: emit a NO-TESTS verdict and exit 4 BEFORE the release
+  # metadata block below, so a build that never ran is not stamped with a
+  # tarball/sha256 for release-publish to ship. sprint-lifecycle.sh reads any
+  # non-zero exit as build-and-test FAIL and runs the retry-capped bugfix
+  # cycle, which is the correct signal for "we shipped nothing we tested".
+  echo "[$(ts)] no test framework detected — no test evidence for this release" >> "$LOG"
+  echo "[$(ts)] refusing PASS verdict: add a test framework (pytest/pyproject.toml, package.json with a test script, go.mod, Cargo.toml, CMakeLists.txt) or mark the release knowingly untested" >> "$LOG"
+  echo "release-test-suite: NO-TESTS (no test framework detected; log: $LOG)" >&2
+  exit 4
 else
   echo "[$(ts)] running: $TEST_CMD" >> "$LOG"
   TEST_RC=0
@@ -136,6 +151,8 @@ else
   fi
   echo "[$(ts)] test suite PASSED" >> "$LOG"
 fi
+# (the empty-TEST_CMD case exits 4 above, so reaching this point means a
+#  detected framework ran and exited 0)
 
 # Tests passed — populate sprint state with release artifact metadata so
 # release-publish-runner has version/tarball/sha256 to ship. Without these,
