@@ -321,12 +321,27 @@ function badTokens(html) {
     const re = new RegExp('(?<![\\w-])' + tok + '(?![\\w-])', 'g');
     if (re.test(html)) out.push(tok);
   }
+  // H3 (2026-12-13): a count tile that renders EMPTY is a zero the
+  // escaper swallowed — esc() did String(0 || '') which is '' — so every
+  // zero count showed as a blank tile (the Sprint dashboard's Done and
+  // Backlog tiles rendered labels with no number). A zero must render
+  // "0"; an empty .num is therefore always a defect.
+  if (/<div class="num"[^>]*>\s*<\/div>/.test(html)) out.push('empty-count-tile');
   return out;
 }
 
 async function main() {
   const spa = extractDeliveredScript(SERVER_JS);
   vm.runInContext(spa, sandbox, { filename: 'spa-delivered.js' });
+
+  // H3: the escaper must survive numeric zero. String(0 || '') is '' and
+  // every zero count rendered as a blank tile; esc(0) must be "0".
+  const zeroBad = [];
+  if (typeof sandbox.esc !== 'function' || sandbox.esc(0) !== '0') zeroBad.push('esc(0)');
+  if (zeroBad.length) {
+    console.error('ZERO-ESCAPE REGRESSION: ' + zeroBad.join(', ') +
+                  ' — a zero count renders blank');
+  }
 
   // Load-time path (checkStatus) is fire-and-forget — let it settle.
   await new Promise((r) => setTimeout(r, MODE === 'replay' ? 300 : 1500));
