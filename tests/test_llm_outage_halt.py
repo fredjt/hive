@@ -333,7 +333,12 @@ class TestLLMOutageHalt:
                     errors="replace")
                 return ("CEO plan completed and verified" in log) or \
                        ("CEO plan not verified after retry" in log)
-            assert _wait_until(_planned, 60), \
+            # 180s, not 60: under full-suite contention (adaptive xdist
+            # workers each spawning subprocess trees) the post-recovery
+            # planning round can exceed a minute; 60s flaked in
+            # consecutive full-suite runs while the same test passes in
+            # light-load runs.
+            assert _wait_until(_planned, 180), \
                 "planning did not run after recovery"
         finally:
             _stop_company(proj, env)
