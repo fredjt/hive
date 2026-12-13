@@ -24,6 +24,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
@@ -206,3 +208,73 @@ class TestRealFailuresStillFail:
         assert result["is_error"] is False
         assert result["subtype"] == "final"
         assert result["sandbox_blocked"] == 0
+
+
+class _DyingEndpoint(BaseHTTPRequestHandler):
+    """G1 stub: request 1 succeeds with a bash block; every LATER request
+    answers HTTP 400 (a client error — the harness does not retry it),
+    the shape of the overnight run's mid-round LLM server drop."""
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        self.server.requests.append(json.loads(self.rfile.read(length) or b"{}"))
+        n = len(self.server.requests)
+        if n == 1:
+            payload = json.dumps(_completion("```bash\nls\n```")).encode()
+            self.send_response(200)
+        else:
+            payload = json.dumps(
+                {"error": {"message": "llm server is down"}}).encode()
+            self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *a):  # keep test output quiet
+        pass
+
+
+class TestMidloopOutageIsAFailure:
+    """G1 (overnight run 2026-12-12: the LLM server dropped between
+    rounds and the affected harness run still ended subtype "final",
+    exit 0 — the runner and the F10 outage breaker saw a COMPLETED run
+    over partial work). A mid-loop endpoint death must produce the same
+    verdict the turn-0 path returns: is_error, exit 1, subtype
+    "llm-unavailable"."""
+
+    def test_midloop_llm_failure_fails_the_run(self, tmp_path):
+        company = tmp_path / "company"
+        company.mkdir(parents=True, exist_ok=True)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _DyingEndpoint)
+        server.daemon_threads = True
+        server.requests = []
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            env = {**os.environ,
+                   "HIVE_API_BASE": f"http://127.0.0.1:{port}",
+                   "HIVE_MODEL": "stub",
+                   "COMPANY_DIR": str(company),
+                   "HIVE_INSTALL_DIR": str(REPO),
+                   "HIVE_ROOT": str(REPO)}
+            proc = subprocess.run(
+                [sys.executable, str(HARNESS_PATH), "--no-mcp",
+                 "--api-base", env["HIVE_API_BASE"], "--model", "stub",
+                 "--max-turns", "10", "--", "Do the thing."],
+                env=env, cwd=str(tmp_path), capture_output=True, text=True,
+                timeout=60)
+            lines = [l for l in proc.stdout.strip().splitlines() if l.strip()]
+            assert lines, f"no stream output; stderr: {proc.stderr[-400:]}"
+            result = json.loads(lines[-1])
+            # The process exit code IS the verdict (F1): an error run
+            # exits 1 — agent-spawn and the runner propagate it.
+            assert proc.returncode == 1, (proc.returncode, proc.stderr[-400:])
+            assert result.get("type") == "result", result
+            assert result.get("is_error") is True, result
+            assert result.get("subtype") == "llm-unavailable", result
+            # The partial work is still reported honestly.
+            assert result.get("num_turns", 0) >= 1, result
+            assert "LLM unavailable" in result.get("result", ""), result
+        finally:
+            server.shutdown()

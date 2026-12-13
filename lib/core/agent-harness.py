@@ -884,6 +884,10 @@ def run_agent(
     num_turns = 0
     total_cost_usd = 0.0
     total_actions = 0  # C2: every action ever executed (the result event's num_actions)
+    # G1: set when the endpoint dies AFTER real work happened — the run
+    # must end as a FAILURE (is_error / exit 1 / subtype llm-unavailable),
+    # never as a clean "final" answer over partial work.
+    midloop_llm_error = None
     assistant_text = ""
     start_time = datetime.now(timezone.utc)
     # G4: sandbox accounting for the result event (blocks pre-execution,
@@ -923,8 +927,15 @@ def run_agent(
                     "total_cost_usd": 0.0,
                     "result": f"LLM unavailable: {llm_result.get('error', 'unknown error')}",
                 }
-            # Mid-loop failure — report it and stop.
-            messages.append({"role": "assistant", "content": f"Error: {llm_result.get('error', 'Unknown')}. Cannot proceed without an LLM backend."})
+            # Mid-loop failure — report it and stop. G1 (overnight run
+            # 2026-12-12: vp-it died mid-round when the LLM server dropped
+            # and the run still ended subtype "final", exit 0): an endpoint
+            # death after real work must produce the SAME verdict the
+            # turn-0 path returns — is_error, exit 1, subtype
+            # "llm-unavailable" (the subtype the F10 outage breaker and
+            # the note-failure detection key on).
+            midloop_llm_error = llm_result.get("error", "Unknown")
+            messages.append({"role": "assistant", "content": f"Error: {midloop_llm_error}. Cannot proceed without an LLM backend."})
             break
 
         assistant_text = llm_result["content"]
@@ -1096,6 +1107,24 @@ def run_agent(
     # Build result event compatible with existing log consumers
     end_time = datetime.now(timezone.utc)
     duration_ms = int((end_time - start_time).total_seconds() * 1000)
+
+    if midloop_llm_error is not None:
+        # G1: mid-loop endpoint death — an error verdict, checked FIRST so
+        # a partial run is never labeled "final" (and main() exits 1, so
+        # agent-spawn's failure propagation and the F10 breaker see it).
+        return {
+            "type": "result",
+            "is_error": True,
+            "subtype": "llm-unavailable",
+            "num_turns": num_turns,
+            "num_actions": total_actions,
+            "sandbox_blocked": sandbox_blocked,
+            "sandbox_violations": sandbox_violations,
+            "duration_ms": duration_ms,
+            "total_cost_usd": total_cost_usd,
+            "result": (f"LLM unavailable after {num_turns} turn(s) of real "
+                       f"work: {midloop_llm_error}"),
+        }
 
     # F1: max-turn exhaustion and flagged violations are errors; blocks
     # alone are not. Subtype honesty: "max-turns" is its own outcome — the
