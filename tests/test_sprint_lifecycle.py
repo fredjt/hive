@@ -290,6 +290,14 @@ class LifecycleHarness:
         self._git("config", "user.name", "test")
         self._git("config", "user.email", "test@example.com")
         (self.project / "README.md").write_text("test project\n")
+        # F11 follow-up: release-test-suite.sh now exits 4 (NO-TESTS) when
+        # no test framework is detected — a framework-less fixture project
+        # would fail build-and-test and never reach the release paths these
+        # tests exercise. Give every harness project a detected, PASSING
+        # framework (mirrors test_bash_scripts.py's F11 fixtures).
+        (self.project / "pytest.ini").write_text("[pytest]\n")
+        (self.project / "test_smoke.py").write_text(
+            "def test_smoke():\n    assert True\n")
         self._git("add", "README.md")
         self._git("commit", "-m", "initial commit")
 
