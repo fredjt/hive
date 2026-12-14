@@ -36,9 +36,11 @@ from stub_llm import StubLLM  # noqa: E402
 HARNESS_PATH = REPO / "lib" / "core" / "agent-harness.py"
 
 # A command the sandbox policy refuses pre-execution (rm is on the
-# BLOCKED_COMMANDS denylist). Nothing can execute, so the path is inert
-# even if the policy ever changes.
-BLOCKED_CMD = "rm /tmp/hive-verdict-test-nonexistent-file"
+# BLOCKED_COMMANDS denylist). The 2026-12-14 allowance exempts rm only
+# when every path sits strictly under /tmp/ (scratch), so the target here
+# is deliberately OUTSIDE /tmp and stays blocked. Nothing can execute, so
+# the path is inert even if the policy ever changes.
+BLOCKED_CMD = "rm -rf /hive-verdict-test-nonexistent-dir"
 
 
 def _completion(content):
