@@ -1556,12 +1556,18 @@ def _mcp_label_region(text: str, pos: int):
 def _k2_scalar(value: str):
     """One argument body -> scalar: strip whitespace and surrounding
     quotes, then try JSON (the same treatment _append_mcp_action gives
-    key=value values)."""
-    v = value.strip().strip('"').strip("'")
+    key=value values). M-md: the RAW quoted form is tried second so the
+    backslash escape pairs inside quoted strings decode."""
+    raw = value.strip()
+    stripped = raw.strip('"').strip("'")
     try:
-        return json.loads(v)
+        return json.loads(stripped)
     except (json.JSONDecodeError, ValueError):
-        return v
+        pass
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return stripped
 
 
 def _mcp_label_action(text: str, pos: int):
@@ -1928,12 +1934,23 @@ def _append_mcp_action(actions: list, mcp_block: str) -> None:
                 continue
             k, v = pair.split("=", 1)
             k = k.strip().strip('"').strip("'")
-            v = v.strip().strip('"').strip("'")
-            # Try to parse value as JSON
+            raw = v.strip()
+            stripped = raw.strip('"').strip("'")
+            # M-md (2026-12-14): try JSON on the STRIPPED value first (the
+            # historical order — bare numbers, bools, JSON structures),
+            # then on the RAW quoted value: json.loads on a quoted string
+            # decodes the backslash escape pairs inside it. Strip-quotes-
+            # first alone could never decode them — quoted messages
+            # reached the store with literal backslash-n (the chat-blob
+            # report; the dashboard renderer normalizes legacy rows, this
+            # fixes new writes at the source).
             try:
-                v = json.loads(v)
+                v = json.loads(stripped)
             except (json.JSONDecodeError, ValueError):
-                pass
+                try:
+                    v = json.loads(raw)
+                except (json.JSONDecodeError, ValueError):
+                    v = stripped
             args[k] = v
         if bad:
             # A fragment that is not key=value means the block did not

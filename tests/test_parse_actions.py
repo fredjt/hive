@@ -436,6 +436,48 @@ def test_quoted_comma_value_stays_one_argument():
     assert not [a for a in acts if a["type"] == "mcp-parse-failed"], acts
 
 
+def test_quoted_mcp_value_decodes_escape_sequences():
+    """M-md (2026-12-14): the model writes a quoted message argument
+    containing LITERAL backslash-n pairs (JSON-style escapes in the raw
+    fence text). The parser must hand the tool real newlines — the old
+    strip-quotes-before-json.loads order could never decode them, and
+    chat bodies reached the store as one line of visible backslash-n
+    (the dashboard blob report). BS/NL come from chr() so this test
+    source carries no ambiguous escape literals."""
+    BS, NL = chr(92), chr(10)
+    block = NL.join([
+        "```mcp",
+        'chat_send(channel="dept-legal", '
+        'message="first' + BS + 'n' + BS + 'nsecond")',
+        "```",
+    ])
+    acts = HARNESS.parse_actions(block)
+    mcp = [a for a in acts if a["type"] == "mcp"]
+    assert len(mcp) == 1, acts
+    assert mcp[0]["args"]["message"] == "first" + NL + NL + "second", acts
+    assert mcp[0]["args"]["channel"] == "dept-legal", acts
+    assert not [a for a in acts if a["type"] == "mcp-parse-failed"], acts
+
+
+def test_quoted_numeric_value_still_parses_to_a_json_scalar():
+    """The stripped-first order is preserved: a quoted number still
+    arrives as the JSON scalar (int 42), not the raw quoted string."""
+    NL = chr(10)
+    block = NL.join(["```mcp", 'set_limit(last="42")', "```"])
+    acts = HARNESS.parse_actions(block)
+    mcp = [a for a in acts if a["type"] == "mcp"]
+    assert len(mcp) == 1, acts
+    assert mcp[0]["args"]["last"] == 42, mcp[0]
+
+
+def test_k2_scalar_decodes_quoted_escapes_too():
+    """The XML-label path (_k2_scalar) gets the same escape decoding."""
+    BS, NL = chr(92), chr(10)
+    assert HARNESS._k2_scalar('"a' + BS + 'nb"') == "a" + NL + "b"
+    assert HARNESS._k2_scalar("42") == 42
+    assert HARNESS._k2_scalar("plain") == "plain"
+
+
 def test_unparsable_fragment_becomes_a_parse_failure_not_a_call():
     """G2: a fragment that is not key=value means the block did not
     parse — the tool must NOT be called with the truncated prefix; the
