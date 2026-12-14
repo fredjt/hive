@@ -1318,6 +1318,21 @@ def _clean_tool_call_payload(payload: str) -> str:
     valid shell anyway."""
     payload = re.sub(r'^\s*<\s*parameter\s*=\s*', '', payload)
     payload = payload.strip()
+    # J1 (field run 2026-12-14): the model sometimes writes the
+    # parameter tag with a NAME instead of the payload — < parameter=command>,
+    # < parameter=bash> — and puts the command on the FOLLOWING line, so the
+    # capture starts with a bare 'WORD>' line. Such a line is never valid
+    # shell (a redirect with no target), so dropping it — only when real
+    # content follows — repairs the command. The punctuated single-line
+    # variant (< parameter=CMD>) has no newline after CMD> and is untouched.
+    while True:
+        m = re.match(r'^[A-Za-z_][\w.-]*>[ \t]*\n', payload)
+        if not m:
+            break
+        rest = payload[m.end():].strip()
+        if not rest:
+            break
+        payload = rest
     if payload.endswith('>'):
         payload = payload[:-1].rstrip()
     return payload

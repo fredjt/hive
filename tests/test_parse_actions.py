@@ -464,3 +464,51 @@ def test_empty_mcp_block_is_not_a_parse_failure():
     """An empty ```mcp fence carries no intent — no sentinel, no call."""
     acts = HARNESS.parse_actions("```mcp\n```")
     assert acts == [], acts
+
+
+# ── J1: field run 2026-12-14 (company #2) — parameter tag written with
+# a NAME and the payload on the NEXT line. VP-hr serialized every bash
+# call as < function=bash> + < parameter=command> (or < parameter=bash>)
+# with the command on the following line; the capture then started with
+# a bare 'command>' line, every command died with an sh syntax error
+# ('near unexpected token newline') — HR filed ZERO tickets — and the
+# stray '>' also tripped the sandbox write-block on plain reads (VP-rd
+# x12). A first line that is exactly WORD> can never be valid shell (a
+# redirect with no target), so dropping it when real content follows is
+# a pure repair; the punctuated single-line variant has no newline
+# after CMD> and is untouched.
+J1_CASES = [
+    ('< tool_call>\n< function=bash>\n< parameter=command>\n'
+     'ls -la "$COMPANY_DIR/sprints/" 2>&1 | head -40\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", 'ls -la "$COMPANY_DIR/sprints/" 2>&1 | head -40', None)]),
+    ('< tool_call>\n< function=bash>\n< parameter=bash>\n'
+     'cat /x/sprints/y-direction.json\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "cat /x/sprints/y-direction.json", None)]),
+    # guard: the punctuated single-line variant is untouched
+    ('< tool_call>\n< function=bash>\n<parameter=echo hi>\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo hi", None)]),
+    # guard: a first line that is NOT a bare WORD> is never stripped
+    ('< tool_call>\n< function=bash>\n<parameter=echo > hi\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo > hi", None)]),
+]
+
+
+def _check_j_actions(actions, expected, text):
+    got = [(a["type"], a.get("command") or a.get("name")) for a in actions]
+    want = [(t, n) for t, n, _ in expected]
+    assert got == want, f"{text!r} -> {actions}"
+    for a, (t, n, args) in zip(actions, expected):
+        if t == "mcp":
+            assert a["args"] == args, f"{text!r} -> {a}"
+        else:
+            assert a["command"] == n, f"{text!r} -> {a}"
+
+
+@pytest.mark.parametrize("text, expected", J1_CASES,
+                         ids=[f"j1-{i}" for i in range(len(J1_CASES))])
+def test_parse_actions_j1_parameter_label_line(text, expected):
+    _check_j_actions(HARNESS.parse_actions(text), expected, text)
