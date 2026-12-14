@@ -1570,6 +1570,111 @@ showConfig().then(() => { process.stdout.write(html); })
                 proc.kill()
 
 
+class TestRenderMarkdownEscapeNormalization:
+    """M-md (2026-12-14): chat and report bodies stored before the
+    harness's mcp:-parser escape fix carry literal backslash-n pairs
+    (the parser stripped the surrounding quotes before its json.loads,
+    so the escapes never decoded). The views rendered one blob with
+    visible backslash-n and no paragraphs. renderMarkdown now
+    normalizes literal escapes to real characters: real fences are
+    stashed FIRST (a code sample's literal text survives), the escapes
+    are normalized, then a second stash pass catches any fences the
+    unescape revealed. These tests run the REAL renderMarkdown in node
+    (the same extract-and-eval pattern as TestConfigPanelNeverRun).
+    chr() builds every backslash so no test-source escape is ambiguous."""
+
+    APP_JS = Path(DASHBOARD_DIR) / "static" / "app.js"
+
+    HARNESS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function renderMarkdown(md){');
+if (start < 0) { console.error('renderMarkdown not found'); process.exit(2); }
+const endMarker = String.fromCharCode(10) + '}';
+const end = src.indexOf(endMarker, start);
+if (end < 0) { console.error('renderMarkdown end not found'); process.exit(2); }
+eval(src.slice(start, end + endMarker.length));
+const cases = JSON.parse(process.argv[3]);
+process.stdout.write(JSON.stringify(cases.map(renderMarkdown)));
+"""
+
+    def _render(self, tmp_path, texts):
+        script = tmp_path / "rm_harness.js"
+        script.write_text(self.HARNESS)
+        r = subprocess.run(
+            ["node", str(script), str(self.APP_JS), json.dumps(texts)],
+            capture_output=True, text=True, timeout=60, cwd=str(REPO))
+        assert r.returncode == 0, (
+            "renderMarkdown harness failed: " + r.stderr)
+        return json.loads(r.stdout)
+
+    def test_literal_escape_blob_renders_paragraphs(self, tmp_path):
+        """The stored shape: ONE line with literal backslash-n between
+        blocks (the 2026-12-14 chat report). It must render as multiple
+        paragraphs with no visible backslash-n left."""
+        BS = chr(92)
+        es = BS + "n"
+        blob = ("**VP-Legal** planning note for the sprint. File the "
+                "motion." + es + es
+                + "Two things the doers must fix before release." 
+                + es + es + "Three.")
+        out = self._render(tmp_path, [blob])[0]
+        assert es not in out, out[:400]
+        assert out.count("<p ") >= 3, out[:400]
+        assert "<strong" in out
+
+    def test_literal_escapes_build_structure(self, tmp_path):
+        """Heading, list, and table written with literal escapes still
+        build their structures after normalization."""
+        BS = chr(92)
+        es = BS + "n"
+        md = ("# Title" + es + es
+              + "- alpha" + es + "- beta" + es + es
+              + "| a | b |" + es + "|---|---|" + es + "| 1 | 2 |")
+        out = self._render(tmp_path, [md])[0]
+        assert "<h1" in out and "<ul" in out, out[:400]
+        assert out.count("<li>") == 2, out[:400]
+        assert "<table" in out and "<td" in out, out[:400]
+
+    def test_literal_tab_normalized(self, tmp_path):
+        BS = chr(92)
+        out = self._render(tmp_path, ["col" + BS + "tcol"])[0]
+        assert (BS + "t") not in out
+
+    def test_real_fence_code_sample_keeps_literal_escapes(self, tmp_path):
+        """A REAL fenced block whose sample shows backslash-n as text:
+        the fence is stashed BEFORE normalization, so the sample's
+        literal text survives untouched."""
+        BS, NL = chr(92), chr(10)
+        md = NL.join(["Before", "", "```bash",
+                      'printf "a' + BS + 'nb"', "```", "", "After"])
+        out = self._render(tmp_path, [md])[0]
+        assert "<pre" in out, out[:400]
+        assert ("a" + BS + "nb") in out, out[:600]
+
+    def test_fence_revealed_by_unescape_is_stashed(self, tmp_path):
+        """A collapsed blob containing a fence: after normalization the
+        fence lines are real and must render as code, not as text."""
+        BS = chr(92)
+        es = BS + "n"
+        blob = ("Run:" + es + es + "```bash" + es + "echo hi" + es
+                + "```" + es + es + "Done.")
+        out = self._render(tmp_path, [blob])[0]
+        assert "<pre" in out and "echo hi" in out, out[:400]
+        assert "```" not in out, out[:400]
+
+    def test_wellformed_markdown_unchanged(self, tmp_path):
+        """No literal escapes -> normalization is a no-op; headings,
+        bold, lists, and blockquotes render exactly as before."""
+        NL = chr(10)
+        md = NL.join(["# T", "", "para **bold**", "", "- x", "- y",
+                      "", "> quote"])
+        out = self._render(tmp_path, [md])[0]
+        assert "<h1" in out and "<strong" in out, out[:400]
+        assert out.count("<li>") == 2, out[:400]
+        assert "<blockquote" in out, out[:400]
+
+
 class TestStreamRenderPaintGateStatic:
     """F6 (overnight run 2026-12-12): static guard — both activity-stream
     renderers must gate their #content paint on activeView BEFORE the first
