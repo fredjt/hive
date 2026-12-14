@@ -1372,14 +1372,26 @@ def test_full_happy_path_forward_flow(tmp_path):
 
     # The branch carries a RED commit before a GREEN commit.
     wt = h.project / ".worktrees" / TICKET
+    # Full branch history, not `main..HEAD`: with no remote configured the
+    # done-move merges the branch into main locally (the pr-side-effects
+    # no-remote fallback, 2026-12-14), so the range against main is empty
+    # exactly when the pipeline worked.
     log = subprocess.run(
-        ["git", "-C", str(wt), "log", "main..HEAD", "--format=%s"],
+        ["git", "-C", str(wt), "log", "--format=%s"],
         capture_output=True, text=True, timeout=30,
     ).stdout
     red_i = log.find("[TDD-RED]")
     green_i = log.find("[TDD-GREEN]")
     assert red_i != -1, "no [TDD-RED] commit on the branch"
     assert green_i != -1, "no [TDD-GREEN] commit on the branch"
+
+    # The no-remote local merge landed the work on main.
+    main_log = subprocess.run(
+        ["git", "-C", str(h.project), "log", "main", "--format=%s"],
+        capture_output=True, text=True, timeout=30,
+    ).stdout
+    assert "[TDD-GREEN]" in main_log, \
+        f"feature work never merged into main:\n{main_log[:300]}"
 
     # The ticket went done through the verifier's approval (then the
     # sprint-end sweep archives it).
