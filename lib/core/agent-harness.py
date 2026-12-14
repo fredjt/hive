@@ -1365,6 +1365,19 @@ def _tool_call_xml_actions(text: str, no_mcp: bool = False) -> list:
                 out.append((m.start(),
                             {"type": "mcp", "name": name, "args": args}))
                 continue
+            # J2 (field run 2026-12-14): the model sometimes writes
+            # < function=mcp> as a GENERIC wrapper and puts the real call
+            # in the payload (<parameter=ticket_list(dept="rd")>).
+            # Dispatching to a tool literally named 'mcp' burned 14 turns
+            # on 'Unknown tool: mcp'; when the payload is itself a
+            # name(args) call, the payload IS the call.
+            if (name.lower() == "mcp"
+                    and re.match(r"^\s*[A-Za-z_][\w-]*\s*\(", payload)):
+                tmp = []
+                _append_mcp_action(tmp, payload)
+                for a in tmp:
+                    out.append((m.start(), a))
+                continue
             tmp = []
             _append_mcp_action(tmp, f"{name}({payload})")
             for a in tmp:

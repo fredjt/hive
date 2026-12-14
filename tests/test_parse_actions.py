@@ -512,3 +512,44 @@ def _check_j_actions(actions, expected, text):
                          ids=[f"j1-{i}" for i in range(len(J1_CASES))])
 def test_parse_actions_j1_parameter_label_line(text, expected):
     _check_j_actions(HARNESS.parse_actions(text), expected, text)
+
+
+# ── J2: < function=mcp> generic wrapper (field run 2026-12-14) ──────
+# VP-rd wrote the transport name as the function and the REAL call in
+# the payload; dispatching to a tool literally named 'mcp' burned 14
+# turns on 'Unknown tool: mcp'. When the name is the generic 'mcp' and
+# the payload is itself a name(args) call, the payload IS the call.
+
+J2_CASES = [
+    # vp-rd turn 11 shape: wrapper + full call in the payload.
+    ('< tool_call>\n< function=mcp>\n<parameter=ticket_list(dept="rd")\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("mcp", "ticket_list", {"dept": "rd"})]),
+    # Punctuated closing bracket after the call, multi-arg payload.
+    ('< tool_call>\n< function=mcp>\n'
+     '<parameter=ticket_comment(dept="rd", ticket_id="RD-0001", '
+     'author="vp-rd", comment="Acc criteria.")>\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("mcp", "ticket_comment", {"dept": "rd", "ticket_id": "RD-0001",
+                                 "author": "vp-rd",
+                                 "comment": "Acc criteria."})]),
+    # Guard: a NON-mcp function name is never unwrapped — the payload is
+    # still treated as the arg string, exactly as before J2.
+    ('< function=ticket_list><parameter=dept="rd">< /parameter>< /function>',
+     [("mcp", "ticket_list", {"dept": "rd"})]),
+]
+
+
+@pytest.mark.parametrize("text, expected", J2_CASES,
+                         ids=[f"j2-{i}" for i in range(len(J2_CASES))])
+def test_parse_actions_j2_mcp_wrapper_unwrap(text, expected):
+    """J2: the generic function=mcp wrapper unwraps to the real call."""
+    actions = HARNESS.parse_actions(text)
+    got = [(a["type"], a.get("command") or a.get("name")) for a in actions]
+    want = [(t, n) for t, n, _ in expected]
+    assert got == want, f"{text!r} -> {actions}"
+    for a, (t, n, args) in zip(actions, expected):
+        if t == "mcp":
+            assert a["args"] == args, f"{text!r} -> {a}"
+        else:
+            assert a["command"] == n, f"{text!r} -> {a}"
