@@ -1332,6 +1332,153 @@ _TOOL_CALL_MCP_RX = re.compile(
     + _TOOL_CALL_BODY_CLOSE_OR_FENCE,
     re.DOTALL)
 
+# ---------------------------------------------------------------------------
+# K2 (field run 2026-12-14, vp-it ×2): the model writes an MCP call as a
+# MULTI-SEGMENT LABEL BLOCK under a GENERIC < function=mcp> wrapper — the
+# real tool name as the first < parameter=NAME> label, the first argument
+# as a bare k=v line, the remaining arguments as further labels:
+#
+#   < tool_call>
+#   < function=mcp>
+#   < parameter=ticket_create>
+#   dept=it
+#   < /parameter>
+#   <parameter=type=infrastructure
+#   < /parameter>
+#   ...
+#   < /function>
+#   < /tool_call>
+#
+# The single-segment capture (payload up to the FIRST < /parameter>)
+# collapsed the whole call to mcp(dept=it) -> 'Unknown tool: mcp' twice,
+# and the ticket's title/description/work_kind were lost. J2's
+# payload-as-call unwrap does not cover this shape (no name(args) form),
+# so when the wrapper name is the generic 'mcp' the label region is
+# rebuilt into the real call. The parse branch and the strip pass share
+# _mcp_label_region, so a block K2 parsed is never ALSO reported as
+# dropped markup (G3).
+# ---------------------------------------------------------------------------
+_MCP_OPEN_ANY_RX = re.compile(
+    r'(?:<\s*tool_call\s*>\s*)?'
+    r'(?:<\s*function\s*=\s*mcp\b|<\s*tool_call\s*>\s*mcp\b)'
+    r'\s*[:>]?\s*',
+    re.IGNORECASE)
+_MCP_REGION_STOP_RX = re.compile(
+    r'<\s*/\s*tool_call\s*>|<\s*function\s*=|<\s*tool_call\s*>',
+    re.IGNORECASE)
+_MCP_LABEL_RX = re.compile(
+    r'<\s*parameter\s*=\s*([A-Za-z_][\w.-]*)', re.IGNORECASE)
+_MCP_CLOSE_TAGS_RX = re.compile(
+    r'<\s*/\s*(?:parameter|function|tool_call)\s*>', re.IGNORECASE)
+_MCP_TAIL_CLOSE_RX = re.compile(
+    r'\s*<\s*/\s*(?:function|tool_call)\s*>', re.IGNORECASE)
+
+
+def _mcp_label_region(text: str, pos: int):
+    """(region, labels) for the generic-mcp block opening at pos, or None.
+
+    The region runs from after the opener to the block's own closer —
+    first < /tool_call>, the next opener, or end of text. labels are the
+    < parameter=NAME> matches inside it. None when there is no generic
+    opener at pos, or no labels follow it (J2's payload-as-call form and
+    the plain fallback stay theirs), or the first label is 'mcp' itself
+    (the wrapper talking to itself — the old failure, not a rescue)."""
+    om = _MCP_OPEN_ANY_RX.match(text, pos)
+    if om is None:
+        return None
+    rest = text[om.end():]
+    stop = _MCP_REGION_STOP_RX.search(rest)
+    region = rest[:stop.start()] if stop else rest
+    labels = list(_MCP_LABEL_RX.finditer(region))
+    if not labels or labels[0].group(1).lower() == "mcp":
+        return None
+    return region, labels
+
+
+def _k2_scalar(value: str):
+    """One argument body -> scalar: strip whitespace and surrounding
+    quotes, then try JSON (the same treatment _append_mcp_action gives
+    key=value values)."""
+    v = value.strip().strip('"').strip("'")
+    try:
+        return json.loads(v)
+    except (json.JSONDecodeError, ValueError):
+        return v
+
+
+def _mcp_label_action(text: str, pos: int):
+    """(position, action) for a multi-label generic-mcp block, or None.
+
+    First label = the tool name; a bare k=v first body is the first
+    argument (the model rode it on the tool-name segment; comma-separated
+    k=v lists are accepted too). Further labels become arguments keyed by
+    their label. A non-empty first body that is NOT k=v is ambiguous
+    prose — return None and let the existing fallback (and its parse
+    warning) handle the block as before: K2 never invents arguments."""
+    found = _mcp_label_region(text, pos)
+    if found is None:
+        return None
+    region, labels = found
+    tool = labels[0].group(1)
+    args: dict = {}
+    for i, lm in enumerate(labels):
+        end = labels[i + 1].start() if i + 1 < len(labels) else len(region)
+        body = _MCP_CLOSE_TAGS_RX.sub(" ", region[lm.end():end]).strip()
+        # One leading '>' is the parameter tag's closing bracket
+        # (< parameter=title>, and the punctuated inline variant
+        # < parameter=x>value — the same bracket _clean_tool_call_payload
+        # strips off the trailing end); one leading '=' is a glued value
+        # (<parameter=type=infrastructure). Neither is content.
+        if body.startswith(">"):
+            body = body[1:].strip()
+        elif body.startswith("="):
+            body = body[1:].strip()
+        if not body:
+            continue
+        if i == 0:
+            pairs = (_split_top_level_args(body) if "," in body
+                     else [body])
+            for pair in pairs:
+                kv = re.match(r"^\s*([A-Za-z_][\w.-]*)\s*=(.*)$",
+                              pair, re.DOTALL)
+                if kv is None:
+                    return None
+                args[kv.group(1).strip()] = _k2_scalar(kv.group(2))
+        else:
+            args[lm.group(1)] = _k2_scalar(body)
+    return (pos, {"type": "mcp", "name": _normalize_tool_name(tool),
+                  "args": args})
+
+
+def _blank_k2_regions(text: str) -> str:
+    """Length-preserving blanking of every K2-parsable generic-mcp block
+    (opener through its trailing closers) — the strip pass's mirror of
+    the parse branch, so _near_miss_command_intent never sees markup K2
+    already parsed. Closed fences are masked first (G2): XML inside a
+    fence belongs to the fence parser alone."""
+    scan = _mask_closed_fences(text)
+    edits = []
+    for om in _MCP_OPEN_ANY_RX.finditer(scan):
+        found = _mcp_label_region(scan, om.start())
+        if found is None:
+            continue
+        region, _labels = found
+        end = om.end() + len(region)
+        while True:  # swallow < /function>, < /tool_call> tail closers
+            cm = _MCP_TAIL_CLOSE_RX.match(text, end)
+            if cm is None:
+                break
+            end = cm.end()
+        edits.append((om.start(), end))
+    if not edits:
+        return text
+    chars = list(text)
+    for start, end in edits:
+        for i in range(start, min(end, len(chars))):
+            chars[i] = " "
+    return "".join(chars)
+
+
 # Closed fence spans — the XML scan works on a copy with these blanked so
 # markup INSIDE a fence belongs to the fence parser alone (G2 pins XML in
 # an ```mcp fence to the mcp-parse-failed sentinel; double-parsing it
@@ -1391,6 +1538,16 @@ def _tool_call_xml_actions(text: str, no_mcp: bool = False) -> list:
         for m in _TOOL_CALL_MCP_RX.finditer(scan):
             name = _normalize_tool_name(m.group(1) or "mcp")
             payload = _clean_tool_call_payload(m.group(2))
+            # K2 (before the empty-payload skip): a multi-label region
+            # can have an empty FIRST segment yet still carry the whole
+            # call in later labels. Only the generic 'mcp' wrapper takes
+            # this path; every other name and the JSON / payload-as-call
+            # forms are untouched (their regions carry no labels).
+            if name.lower() == "mcp":
+                built = _mcp_label_action(scan, m.start())
+                if built is not None:
+                    out.append(built)
+                    continue
             if not payload:
                 continue
             args = None
@@ -1433,6 +1590,12 @@ def _strip_tool_call_xml(text: str, no_mcp: bool = False) -> str:
     and still counts as a near-miss."""
     out = _TOOL_CALL_BASH_RX.sub("", text)
     if not no_mcp:
+        # K2: blank multi-label generic-mcp blocks BEFORE the
+        # single-segment sub below — _TOOL_CALL_MCP_RX consumes only up
+        # to the first < /parameter>, and the residual label segments
+        # would earn G3's dropped-markup note even though the call
+        # parsed and dispatched.
+        out = _blank_k2_regions(out)
         out = _TOOL_CALL_MCP_RX.sub("", out)
     return out
 

@@ -600,3 +600,146 @@ def test_parse_actions_j3_glued_and_loose_tags(text, expected):
             assert a["args"] == args, f"{text!r} -> {a}"
         else:
             assert a["command"] == n, f"{text!r} -> {a}"
+
+
+# ── K2: multi-segment label block under the generic function=mcp wrapper
+# (field run 2026-12-14, vp-it ×2 — 'Unknown tool: mcp' twice, and the
+# ticket's title/description/work_kind/created_by/source lost to the
+# single-segment capture that stopped at the first < /parameter>) ──────
+
+K2_COMPACT = (
+    "< tool_call>\n"
+    "< function=mcp>\n"
+    "< parameter=ping_ticket>\n"
+    "dept=it\n"
+    "< /parameter>\n"
+    "<parameter=type=bug\n"
+    "< /parameter>\n"
+    "< parameter=priority>\n"
+    "high\n"
+    "< /parameter>\n"
+    "< /function>\n"
+    "< /tool_call>"
+)
+
+# Verbatim field text — vp-it's spawn-1797223064 stream, event 97. The
+# whole 8-argument ticket_create call, exactly as the model serialized
+# it (no spaces inside tags, glued '='-values, missing '>' terminators).
+K2_FIELD_FIXTURE = """<tool_call>
+<function=mcp>
+<parameter=ticket_create>
+dept=it
+</parameter>
+<parameter=type=infrastructure
+</parameter>
+<parameter=priority=critical
+</parameter>
+<parameter=title>
+Stand up Python toolchain with pytest, ruff and bandit wired to the gate contract
+</parameter>
+<parameter=description>
+The repo has no pyproject.toml, requirements.txt or package.json, so nothing installs and nothing runs. Create the Python scaffold (pyproject.toml + tests/ dir + src layout) so hive's gate detection actually fires. Verified against the installed scripts: verification-gates.sh detect_test_cmd keys on pyproject.toml|pytest.ini|setup.cfg and runs `pytest -q --tb=line`; detect_lint_cmd runs `ruff check .`; security-audit.sh prefers bandit then pip-audit. All three binaries are already present on this box (~/.local/bin/{ruff,bandit,pip-audit,pytest}), so the scaffold is the only missing piece. NOTE FOR THE DOER: the CEO direction says strict gates "block the entire sprint" — that is not accurate. A missing framework records tests-pass/lint-pass/security-clean as SKIP, and only FAIL sets GATE_FAIL, so tickets would still reach done. The real cost is different and worse: every code ticket this sprint ships with zero verification signal, and a skip on the dashboard reads like a pass. Do not relax gates.json to compensate; make the gates real instead.
+</parameter>
+<parameter=work_kind=code
+</parameter>
+<parameter=created_by=vp-it
+</parameter>
+<parameter=source=vp-plan
+</parameter>
+</function>
+</tool_call>"""
+
+
+K2_CASES = [
+    # Field spelling: tool name on the first label, bare k=v first body,
+    # glued '='-value labels, closing function/tool_call tags.
+    (K2_COMPACT,
+     [("mcp", "ping_ticket",
+       {"dept": "it", "type": "bug", "priority": "high"})]),
+    # Prose before the block — the region scan starts at the opener.
+    ("Filing the tickets now.\n" + K2_COMPACT,
+     [("mcp", "ping_ticket",
+       {"dept": "it", "type": "bug", "priority": "high"})]),
+    # The J3 glued opener ('< tool_call>mcp>') composes with K2.
+    ("< tool_call>mcp>\n"
+     "< parameter=ping_ticket>\n"
+     "dept=rd\n"
+     "< /parameter>\n"
+     "< /function>\n"
+     "< /tool_call>",
+     [("mcp", "ping_ticket", {"dept": "rd"})]),
+    # Comma-separated k=v list on the first body.
+    ("< function=mcp>\n"
+     "< parameter=ping_ticket>dept=it, type=bug\n"
+     "< /parameter>\n"
+     "< /function>\n"
+     "< /tool_call>",
+     [("mcp", "ping_ticket", {"dept": "it", "type": "bug"})]),
+]
+
+
+@pytest.mark.parametrize("text, expected", K2_CASES,
+                         ids=[f"k2-{i}" for i in range(len(K2_CASES))])
+def test_parse_actions_k2_multilabel_mcp_block(text, expected):
+    """K2: the generic wrapper's label block rebuilds into the real call."""
+    actions = HARNESS.parse_actions(text)
+    got = [(a["type"], a.get("name"), a.get("args"))
+           for a in actions if a["type"] == "mcp"]
+    assert got == expected, f"got {actions!r}"
+    assert len(actions) == len(expected)
+
+
+def test_k2_field_ticket_create_multilabel_block():
+    """Verbatim field text: the collapsed mcp(dept=it) call comes back
+    whole — every argument the single-segment capture dropped."""
+    actions = HARNESS.parse_actions(K2_FIELD_FIXTURE)
+    assert len(actions) == 1, actions
+    a = actions[0]
+    assert a["type"] == "mcp" and a["name"] == "ticket_create", a
+    args = a["args"]
+    assert args["dept"] == "it"
+    assert args["type"] == "infrastructure"
+    assert args["priority"] == "critical"
+    assert args["work_kind"] == "code"
+    assert args["created_by"] == "vp-it"
+    assert args["source"] == "vp-plan"
+    assert args["title"] == ("Stand up Python toolchain with pytest, ruff "
+                             "and bandit wired to the gate contract")
+    assert args["description"].startswith("The repo has no pyproject.toml")
+    assert args["description"].endswith("make the gates real instead.")
+
+
+def test_k2_first_label_mcp_is_not_hijacked():
+    """The wrapper talking to itself stays the old (failed) path — K2
+    only rescues a real tool name in the first label."""
+    text = ("< function=mcp>\n< parameter=mcp>\ndepartment=it\n"
+            "< /parameter>")
+    actions = HARNESS.parse_actions(text)
+    assert len(actions) == 1
+    assert actions[0]["type"] == "mcp"
+    assert actions[0]["name"] == "mcp"          # unchanged fallback
+    assert actions[0]["args"] == {"department": "it"}
+
+
+def test_k2_prose_first_body_falls_back_not_invented():
+    """A first body that is not k=v is ambiguous prose — K2 declines and
+    the block takes the old path (parse failure); K2 never invents args
+    (the G2 philosophy: never call a tool with silently odd arguments)."""
+    text = ("< function=mcp>\n< parameter=foo>\nsome prose here\n"
+            "< /parameter>\n< parameter=dept>\nrd\n< /parameter>")
+    actions = HARNESS.parse_actions(text)
+    assert len(actions) == 1
+    assert actions[0]["type"] == "mcp-parse-failed", actions
+
+
+def test_k2_block_is_fully_stripped_for_near_miss():
+    """The strip pass mirrors the parse branch: a K2-parsed block leaves
+    no markup for the G3 dropped-markup probe (every multi-label block
+    earned a parse-warning in the field run)."""
+    stripped = HARNESS._strip_tool_call_xml(K2_FIELD_FIXTURE)
+    assert "parameter" not in stripped
+    assert "ticket_create" not in stripped
+    assert not HARNESS._near_miss_command_intent(stripped)
+    stripped2 = HARNESS._strip_tool_call_xml(K2_COMPACT)
+    assert "ping_ticket" not in stripped2
+    assert not HARNESS._near_miss_command_intent(stripped2)
