@@ -94,6 +94,7 @@ cat > "$ACTIVE_FILE_TMP" <<META
   "role": "${HIVE_ROLE:-}",
   "ticket": "${HIVE_TICKET:-}",
   "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "started_ts": $(date +%s),
   "pid": "$$"
 }
 META

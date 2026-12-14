@@ -4586,3 +4586,32 @@ class TestSSEDeltaBoundedReads:
         finally:
             proc.terminate()
             proc.wait(timeout=10)
+
+
+class TestSpawnElapsedK3:
+    """K3 (field run 2026-12-14): the spawn-stream header showed
+    'elapsed 499228h 42m' — agent-spawn.sh never stamped started_ts on
+    the active record, so handlers.js fell back to 0 and elapsed_s
+    became the current epoch itself (and the per-second tick skipped
+    data-elapsed-from="0", freezing the wrong value). The record now
+    carries the epoch; both display layers derive it from started_at
+    when the field is missing (records written before the fix)."""
+
+    def _read(self, rel):
+        from pathlib import Path
+        return (Path(__file__).resolve().parent.parent / rel).read_text(
+            encoding="utf-8")
+
+    def test_spawn_record_stamps_started_ts(self):
+        assert '"started_ts": $(date +%s),' in self._read(
+            "lib/core/agent-spawn.sh")
+
+    def test_handler_derives_missing_started_ts(self):
+        src = self._read("lib/dashboard/api/handlers.js")
+        assert "Date.parse(rec.started_at" in src
+        assert "rec_start_ts" in src
+
+    def test_spa_derives_missing_started_ts(self):
+        src = self._read("lib/dashboard/static/app.js")
+        assert "metaTs=meta.started_ts" in src
+        assert "Date.parse(s.started_at" in src
