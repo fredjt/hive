@@ -553,3 +553,50 @@ def test_parse_actions_j2_mcp_wrapper_unwrap(text, expected):
             assert a["args"] == args, f"{text!r} -> {a}"
         else:
             assert a["command"] == n, f"{text!r} -> {a}"
+
+
+# ── J3: tag-punctuation drift + glued names (field run 2026-12-14) ──
+# VP-it dropped '=' / '>' from the function tag, glued the tool name
+# straight onto the wrapper, and closed some blocks with a bare ``` line:
+# 26 parse warnings over 50 turns, died at max-turns.
+
+J3_CASES = [
+    # No '=', no '>' — glued straight into the function tag.
+    ('< tool_call>\n<functionbash\necho one\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo one", None)]),
+    # Colon instead of '>' (fence-line habit bleeding into the tag).
+    ('< tool_call>\n<function=bash: echo hi>\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo hi", None)]),
+    # Glued bare name after the wrapper, closed with a bare ``` line.
+    ('< tool_call>bash\ncat /x/ci.yml\n```',
+     [("bash", "cat /x/ci.yml", None)]),
+    # Glued bare name closed with the XML closer.
+    ('< tool_call>bash\necho ok\n< /tool_call>',
+     [("bash", "echo ok", None)]),
+    # Glued 'mcp>' — the payload is the full call (composes with J2).
+    ('< tool_call>mcp>\nticket_comment(dept="it", ticket_id="IT-0001", '
+     'author="vp-it", comment="hi")\n< /tool_call>',
+     [("mcp", "ticket_comment", {"dept": "it", "ticket_id": "IT-0001",
+                                 "author": "vp-it", "comment": "hi"})]),
+    # Guard: prose mentioning the wrapper without a closer stays
+    # zero-action (the near-miss path still owns it).
+    ('I will use < tool_call>bash to run it.',
+     []),
+]
+
+
+@pytest.mark.parametrize("text, expected", J3_CASES,
+                         ids=[f"j3-{i}" for i in range(len(J3_CASES))])
+def test_parse_actions_j3_glued_and_loose_tags(text, expected):
+    """J3: glued names and loose tag punctuation parse to real actions."""
+    actions = HARNESS.parse_actions(text)
+    got = [(a["type"], a.get("command") or a.get("name")) for a in actions]
+    want = [(t, n) for t, n, _ in expected]
+    assert got == want, f"{text!r} -> {actions}"
+    for a, (t, n, args) in zip(actions, expected):
+        if t == "mcp":
+            assert a["args"] == args, f"{text!r} -> {a}"
+        else:
+            assert a["command"] == n, f"{text!r} -> {a}"

@@ -1270,26 +1270,51 @@ def _strip_keyword_line(cmd: str) -> str:
 # near-miss detector on a block that fully parsed.
 _TOOL_CALL_CLOSER = r'<\s*/\s*(?:parameter|function|tool_call)\s*>'
 _TOOL_CALL_BODY_CLOSE = _TOOL_CALL_CLOSER + r'(?:\s*' + _TOOL_CALL_CLOSER + r')*'
+# J3 (field run 2026-12-14): a glued block may close with a bare ``` line
+# — VP-it opened '< tool_call>bash' and closed with ```, mixing the XML
+# opener with a fence closer. The ``` must START a line (a mid-line ```
+# is prose/inline code) and the lookahead keeps a language tag (```bash)
+# from counting as a closer.
+_TOOL_CALL_FENCE_CLOSE = r'\n[ \t]*```[ \t]*(?![A-Za-z])'
+_TOOL_CALL_BODY_CLOSE_OR_FENCE = (
+    r'(?:' + _TOOL_CALL_BODY_CLOSE + r'|' + _TOOL_CALL_FENCE_CLOSE + r')')
 _TOOL_CALL_WRAPPER_OPEN = r'(?:<\s*tool_call\s*>\s*)?'
 _TOOL_CALL_PARAM_OPEN = r'(?:<\s*parameter\s*=\s*)?'
 
+# J3: two openers. (a) GLUED — the tool name straight onto the wrapper
+# with no function tag at all ('< tool_call>bash', VP-it ×20). (b)
+# FUNCTION-TAG — '=' and the terminator now optional: the field also
+# produced '<functionbash' (no =, no >) and '<function=bash:'.
 _TOOL_CALL_BASH_RX = re.compile(
-    _TOOL_CALL_WRAPPER_OPEN
-    + r'<\s*function\s*=\s*bash\s*>\s*'
+    r'(?:'
+    r'<\s*tool_call\s*>\s*bash\b\s*[:>]?'
+    r'|'
+    r'(?:<\s*tool_call\s*>\s*)?<\s*function\s*=?\s*bash\b\s*[:>]?'
+    r')'
+    r'\s*'
     + _TOOL_CALL_PARAM_OPEN
     + r'(.*?)'
-    + _TOOL_CALL_BODY_CLOSE,
+    + _TOOL_CALL_BODY_CLOSE_OR_FENCE,
     re.DOTALL | re.IGNORECASE)
 
 # An MCP-shaped block: any function= name other than bash. The payload is
 # the same tool_name(args) argument string the mcp fences carry (or a JSON
 # object), so it routes through _append_mcp_action unchanged.
+# J3: the glued opener for the generic 'mcp' name ('< tool_call>mcp>',
+# VP-it ×3) — group(1) only exists in the function-tag branch, so a
+# glued match has group(1) None and the dispatch loop defaults it to
+# 'mcp' (which J2 then unwraps against the payload-as-call).
 _TOOL_CALL_MCP_RX = re.compile(
-    _TOOL_CALL_WRAPPER_OPEN
-    + r'<\s*function\s*=\s*(?!bash\b)([A-Za-z_][\w-]*)\s*>\s*'
+    r'(?:'
+    r'<\s*tool_call\s*>\s*mcp\b\s*>?'
+    r'|'
+    r'(?:<\s*tool_call\s*>\s*)?'
+    r'<\s*function\s*=\s*(?!bash\b)([A-Za-z_][\w-]*)\s*[:>]?'
+    r')'
+    r'\s*'
     + _TOOL_CALL_PARAM_OPEN
     + r'(.*?)'
-    + _TOOL_CALL_BODY_CLOSE,
+    + _TOOL_CALL_BODY_CLOSE_OR_FENCE,
     re.DOTALL)
 
 # Closed fence spans — the XML scan works on a copy with these blanked so
@@ -1349,7 +1374,7 @@ def _tool_call_xml_actions(text: str, no_mcp: bool = False) -> list:
             out.append((m.start(), {"type": "bash", "command": cmd}))
     if not no_mcp:
         for m in _TOOL_CALL_MCP_RX.finditer(scan):
-            name = _normalize_tool_name(m.group(1))
+            name = _normalize_tool_name(m.group(1) or "mcp")
             payload = _clean_tool_call_payload(m.group(2))
             if not payload:
                 continue
