@@ -84,6 +84,12 @@ ACTIVE_FILE="$ACTIVE_DIR/${SPAWN_ID}.json"
 # ic-spawn monitors); a truncate-then-fill write would expose partial
 # JSON mid-write.
 ACTIVE_FILE_TMP="${ACTIVE_FILE}.tmp.$$"
+# K4b (field run 2026-12-14): capture the clock ONCE — the active record and
+# the cycles.jsonl line (K4b duration_s) share it, and two separate date
+# calls could straddle a second boundary and make started_at/started_ts
+# disagree by a tick.
+STARTED_TS="$(date +%s)"
+STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat > "$ACTIVE_FILE_TMP" <<META
 {
   "id": "$SPAWN_ID",
@@ -93,8 +99,8 @@ cat > "$ACTIVE_FILE_TMP" <<META
   "dept": "${HIVE_DEPT:-}",
   "role": "${HIVE_ROLE:-}",
   "ticket": "${HIVE_TICKET:-}",
-  "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "started_ts": $(date +%s),
+  "started_at": "$STARTED_AT",
+  "started_ts": $STARTED_TS,
   "pid": "$$"
 }
 META
@@ -139,7 +145,80 @@ cleanup() {
   # killed/failed are always logged (even with an empty stream); "done"
   # only when the run actually produced events (pre-E3 semantics).
   if [ "$status" != "done" ] || { [ -f "$STREAM_FILE" ] && [ -s "$STREAM_FILE" ]; }; then
-    echo "{\"spawn_id\": \"$SPAWN_ID\", \"agent\": \"$HIVE_AGENT\", \"status\": \"$status\", \"exit_code\": $exit_code$sigfield, \"timestamp\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" >> "$COMPANY_DIR/logs/cycles.jsonl"
+    # K4b (field run 2026-12-14): carry spawn-time truth in the audit line —
+    # identity (HIVE_DEPT/ROLE/TICKET are exported at the top of this script),
+    # started_ts + duration_s, and the harness result-event summary (the last
+    # stream line). The dashboard's K4 read-side join covers DISPLAY for old
+    # entries; this makes new entries exact — the roster join shows CURRENT
+    # identity, this shows the identity the spawn actually ran under. The
+    # python builder is best-effort: if it fails for any reason, fall back to
+    # the minimal pre-K4b line rather than dropping the audit record.
+    local line=""
+    line=$(HIVE_ES_SPAWN="$SPAWN_ID" HIVE_ES_AGENT="$HIVE_AGENT" \
+           HIVE_ES_STATUS="$status" HIVE_ES_EXIT="$exit_code" HIVE_ES_SIG="$signame" \
+           HIVE_ES_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+           HIVE_ES_DEPT="${HIVE_DEPT:-}" HIVE_ES_ROLE="${HIVE_ROLE:-}" HIVE_ES_TICKET="${HIVE_TICKET:-}" \
+           HIVE_ES_START="$STARTED_TS" HIVE_ES_STREAM="$STREAM_FILE" \
+      python3 - <<'PYEOF' 2>/dev/null
+import json, os, time
+def g(k):
+    return os.environ.get(k) or ""
+entry = {
+    "spawn_id": g("HIVE_ES_SPAWN"),
+    "agent": g("HIVE_ES_AGENT"),
+    "status": g("HIVE_ES_STATUS"),
+    "exit_code": 0,
+    "timestamp": g("HIVE_ES_TS"),
+}
+try:
+    entry["exit_code"] = int(g("HIVE_ES_EXIT") or 0)
+except ValueError:
+    pass
+if g("HIVE_ES_SIG"):
+    entry["signal"] = g("HIVE_ES_SIG")
+for key in ("dept", "role", "ticket"):
+    v = g("HIVE_ES_" + key.upper())
+    if v:
+        entry[key] = v
+try:
+    st = int(g("HIVE_ES_START") or 0)
+    if st > 0:
+        entry["started_ts"] = st
+        entry["duration_s"] = max(0, int(time.time()) - st)
+except ValueError:
+    pass
+try:
+    size = os.path.getsize(g("HIVE_ES_STREAM"))
+    with open(g("HIVE_ES_STREAM"), "rb") as f:
+        f.seek(max(0, size - 1048576))
+        tail = f.read().decode("utf-8", "replace").split("\n")
+    for ln in reversed(tail):
+        ln = ln.strip()
+        if not ln:
+            continue
+        ev = json.loads(ln)
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            text = ev.get("result_text")
+            if text is None:
+                text = ev.get("result")
+            if text is None:
+                text = ev.get("text") or ""
+            entry["result"] = {
+                "num_turns": ev.get("num_turns", ev.get("num_actions", 0)),
+                "is_error": bool(ev.get("is_error")),
+                "result_text": str(text)[:300],
+            }
+        break  # only the last line is the result event; a crashed run has none
+except (OSError, ValueError):
+    pass
+print(json.dumps(entry))
+PYEOF
+    ) || line=""
+    if [ -n "$line" ]; then
+      echo "$line" >> "$COMPANY_DIR/logs/cycles.jsonl"
+    else
+      echo "{\"spawn_id\": \"$SPAWN_ID\", \"agent\": \"$HIVE_AGENT\", \"status\": \"$status\", \"exit_code\": $exit_code$sigfield, \"timestamp\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" >> "$COMPANY_DIR/logs/cycles.jsonl"
+    fi
   fi
 }
 on_signal() {

@@ -266,3 +266,45 @@ def test_compound_exit_is_not_a_finish_signal(tmp_path):
     entry = _last_cycle(cd)
     assert entry is not None
     assert entry["status"] == "done", entry
+
+
+def test_clean_run_cycle_line_carries_identity_and_result(tmp_path):
+    """K4b: the cycles.jsonl line carries spawn-time identity + result.
+
+    Field run 2026-12-14: the dashboard's Recent-cycles table could only
+    ever show '?'/'0s'/'-' for role/dept/duration/turns — agent-spawn.sh
+    wrote {spawn_id, agent, status, exit_code, timestamp} and nothing
+    else. The line now carries the exported identity, started_ts +
+    duration_s, and the harness result event's summary (the last stream
+    line), so the audit record no longer depends on a read-side join.
+    """
+    cd = _mk_company(tmp_path)
+    env, server = _base_env(tmp_path, cd, "done")
+    env.update({
+        "HIVE_AGENT": "ic-tester", "HIVE_DEPT": "qa",
+        "HIVE_ROLE": "Tester", "HIVE_TICKET": "QA-0001",
+    })
+    try:
+        proc = subprocess.run(
+            ["bash", str(SPAWN_SH), "--no-mcp", "--", "do a quick task"],
+            cwd=str(tmp_path), env=env,
+            capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stderr[-1500:]
+    finally:
+        server.shutdown()
+    entry = _last_cycle(cd)
+    assert entry is not None, "no cycles.jsonl entry after a clean run"
+    assert entry["status"] == "done", entry
+    # identity: spawn-time truth, propagated from the exported env
+    assert entry.get("agent") == "ic-tester", entry
+    assert entry.get("dept") == "qa", entry
+    assert entry.get("role") == "Tester", entry
+    assert entry.get("ticket") == "QA-0001", entry
+    # timing: started_ts is a real epoch (K3's spawn-header bug was a 0)
+    assert entry.get("started_ts", 0) > 1_600_000_000, entry
+    assert entry.get("duration_s", -1) >= 0, entry
+    # result: summarized from the harness's final result event
+    res = entry.get("result") or {}
+    assert res.get("is_error") is False, entry
+    assert isinstance(res.get("num_turns"), int), entry
+    assert res.get("result_text"), entry
