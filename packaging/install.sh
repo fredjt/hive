@@ -166,6 +166,59 @@ if [ "$INSTALL_DIR" != "$SOURCE_DIR" ]; then
     printf '%b' "$PRUNED"
   fi
 
+  # T1 (0.15) extension (0.25): the IN-ENTRY half of the same
+  # contract. The top-level loop only sees the install ROOT; a file
+  # the release deleted but that lives INSIDE a staged entry survives
+  # every upgrade — rsync -a overwrites, it never deletes, and the
+  # cp fallback does no better. Field evidence (the 0.24.0 laptop
+  # install): seven files retired between 0.8 and 0.22 (round-enqueue.sh,
+  # llm_tiny.py, commands/round.py, ...) were still in lib/ after two
+  # upgrades. For each DIRECTORY entry, remove install-side files (and
+  # directories left empty by the removal) that the source no longer
+  # defines; each piece is named. __pycache__ / *.pyc / *.pyo are
+  # runtime material Python writes into the install — never prune
+  # material. File entries (README.md as ...) are copies, not trees:
+  # skipped. In-place installs never reach this branch (T2).
+  IN_PRUNED=""
+  while read -r SRC DEST; do
+    [ -d "$SOURCE_DIR/$SRC" ] || continue
+    [ -d "$INSTALL_DIR/$DEST" ] || continue
+    STALE_FILES="$( cd "$INSTALL_DIR/$DEST" && \
+      find . -mindepth 1 ! -type d \
+        ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '*.pyo' \
+        -print )"
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      if [ ! -e "$SOURCE_DIR/$SRC/$rel" ] && [ ! -L "$SOURCE_DIR/$SRC/$rel" ]; then
+        rm -f -- "$INSTALL_DIR/$DEST/$rel"
+        IN_PRUNED="$IN_PRUNED  - $DEST/${rel#./}\n"
+      fi
+    done <<< "$STALE_FILES"
+    # Directories left empty by the file prune (or empty residue of
+    # their own): sweep bottom-up until stable, only when the source
+    # does not define the directory.
+    SWEEP=1
+    while [ "$SWEEP" = 1 ]; do
+      SWEEP=0
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        d="${d#./}"
+        if [ ! -e "$SOURCE_DIR/$SRC/$d" ]; then
+          if rmdir -- "$INSTALL_DIR/$DEST/$d" 2>/dev/null; then
+            IN_PRUNED="$IN_PRUNED  - $DEST/$d/\n"
+            SWEEP=1
+          fi
+        fi
+      done < <( cd "$INSTALL_DIR/$DEST" && \
+                find . -mindepth 1 -type d -empty \
+                  ! -path '*/__pycache__*' -print )
+    done
+  done < <(entry_pairs "$SOURCE_DIR/packaging/entries.list")
+  if [ -n "$IN_PRUNED" ]; then
+    echo "  Pruned in-entry residue (deleted from the release since):"
+    printf '%b' "$IN_PRUNED"
+  fi
+
   # T3 (0.14): the install marker. This dir is a STAGED COPY made by
   # this install — teardown mirrors setup: uninstall.sh removes the
   # install dir itself ONLY on this marker (an uninstall removes what

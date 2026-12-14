@@ -2825,6 +2825,64 @@ class TestUpgradePrune:
         assert (install_dir / ".hive-install").exists(), \
             "the marker must survive the prune"
 
+    def test_upgrade_prunes_residue_inside_entries(self, dirty_tree,
+                                                    tmp_path):
+        """The in-entry half of the T1 (0.15) contract: a file the
+        release DELETED but that lives INSIDE a staged entry survives
+        rsync -a / cp staging forever — the top-level prune only sees
+        the install root. Field evidence (the 0.24.0 laptop install):
+        seven files retired between 0.8 and 0.22 (round-enqueue.sh,
+        round-promote.sh, round-status.sh, llm_tiny.py, commands/round.py,
+        tools/rounds.py, company-start.sh.bak-0.8.2) were still sitting
+        in lib/ after two upgrades. Planting in-entry residue and
+        re-running the install must remove each piece, name it, keep
+        every released file, and never touch __pycache__ (runtime
+        material Python writes into the install)."""
+        home = tmp_path / "home"
+        home.mkdir()
+        install_dir = tmp_path / "install"
+        r1 = TestTeardownSafety._copy_to_install(dirty_tree, install_dir,
+                                                 home)
+        assert r1.returncode == 0, r1.stdout + "\n" + r1.stderr
+        # Plant in-entry residue: files the release no longer defines.
+        stale_tool = install_dir / "lib" / "tools" / "round-enqueue.sh"
+        stale_tool.write_text("#!/bin/sh\nexit 0\n")
+        stale_mod = install_dir / "lib" / "hive_mcp" / "tools" / "llm_tiny.py"
+        stale_mod.write_text("RETIRED = True\n")
+        stale_bak = install_dir / "lib" / "tools" / "company-start.sh.bak-0.8.2"
+        stale_bak.write_text("old\n")
+        # An emptied-out stale directory (file + dir both residue).
+        stale_dir = install_dir / "lib" / "tools" / "retired-dir"
+        stale_dir.mkdir()
+        (stale_dir / "old-file.txt").write_text("x")
+        # Runtime material that must SURVIVE the prune: __pycache__.
+        pyc = install_dir / "lib" / "hive_state" / "__pycache__"
+        pyc.mkdir(parents=True, exist_ok=True)
+        (pyc / "core.cpython-312.pyc").write_bytes(b"\x00fake-pyc")
+        # The upgrade: re-run the install over the marked tree.
+        r2 = TestTeardownSafety._copy_to_install(dirty_tree, install_dir,
+                                                 home)
+        assert r2.returncode == 0, r2.stdout + "\n" + r2.stderr
+        assert not stale_tool.exists(), \
+            "in-entry residue must be pruned on the upgrade"
+        assert not stale_mod.exists(), \
+            "in-entry residue must be pruned on the upgrade"
+        assert not stale_bak.exists(), \
+            "in-entry residue must be pruned on the upgrade"
+        assert not (stale_dir / "old-file.txt").exists()
+        assert not stale_dir.exists(), \
+            "a directory emptied by the prune must go too"
+        for name in ("round-enqueue.sh", "llm_tiny.py",
+                     "company-start.sh.bak-0.8.2", "old-file.txt",
+                     "retired-dir"):
+            assert name in r2.stdout, \
+                f"the prune must name what it removed: {name}\n{r2.stdout}"
+        # Released material is untouched.
+        assert (install_dir / "lib" / "core" / "agent-harness.py").exists()
+        assert (install_dir / "lib" / "tools" / "sprint-lifecycle.sh").exists()
+        assert (pyc / "core.cpython-312.pyc").exists(), \
+            "__pycache__ is runtime material — never prune material"
+
 
 class TestMarkerUninstallExclusions:
     """T2 (0.15) — defense in depth: the uninstall's marker-path tree
