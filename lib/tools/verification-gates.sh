@@ -572,11 +572,19 @@ if [ -z "$GATE_FAIL" ] && [ "$GATE_REQUIRE_SECURITY" = "true" ]; then
     # silent skip reads exactly like a pass.
     log "  SKIP security-clean: $SEC_DETAIL"
   else
-    if SEC_OUT=$(bash -c "$SEC_CMD" 2>&1); then
+    # set -e safe: the || captures the audit's exit code without tripping
+    # the shell's errexit (the original `if SEC_OUT=$(...)` shape).
+    SEC_RC=0
+    SEC_OUT=$(bash -c "$SEC_CMD" 2>&1) || SEC_RC=$?
+    if [ "$SEC_RC" = "0" ]; then
       record_gate "$TID" "security-clean" "pass" "no high-severity vulnerabilities"
       log "  PASS security-clean: clean"
     else
       SEC_FAIL_DETAIL=$(echo "$SEC_OUT" | head -3)
+      # A FAIL detail is never blank: an audit that exits non-zero with no
+      # output (crash, missing binary, wiped stderr) must still tell the
+      # operator why the ticket bounced.
+      [ -n "$SEC_FAIL_DETAIL" ] || SEC_FAIL_DETAIL="audit command exited $SEC_RC with no output — verify the tool is installed and runnable (hint: $(bash "$SCRIPT_DIR/security-audit.sh" hint "$WORKTREE" 2>/dev/null))"
       record_gate "$TID" "security-clean" "fail" "$SEC_FAIL_DETAIL"
       log "  FAIL security-clean: $SEC_FAIL_DETAIL"
       GATE_FAIL="security audit failed"

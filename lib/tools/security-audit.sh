@@ -38,11 +38,19 @@ case "$ACTION" in
   cmd)
     case "$(stack)" in
       node)
-        echo "cd $qwt && npm audit --audit-level=high --silent"
+        # npm must actually exist: echoing the command unconditionally
+        # made the gate run a missing binary and FAIL with (usually
+        # empty) output on boxes without npm — a SKIP is the honest
+        # result there, same as the python/rust/go stacks below.
+        command -v npm >/dev/null && echo "cd $qwt && npm audit --audit-level=high --silent"
         ;;
       python)
         if command -v bandit >/dev/null; then
-          echo "cd $qwt && bandit -r -f txt -ll -ll . 2>/dev/null"
+          # NO 2>/dev/null here: the gate captures stdout+stderr into its
+          # FAIL detail. Suppressing stderr turned a crashing bandit into
+          # a blank 'FAIL security-clean:' — an un-actionable bounce (the
+          # 2026-12-14 field run's IT-0001).
+          echo "cd $qwt && bandit -r -f txt -ll -ll ."
         elif command -v pip-audit >/dev/null; then
           echo "cd $qwt && pip-audit --disable-pip"
         fi

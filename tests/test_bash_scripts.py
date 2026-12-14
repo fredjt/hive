@@ -644,6 +644,55 @@ class TestSecurityAuditScript:
     the gate's skip detail and the dashboard show, so it must name the
     stack and the install command."""
 
+    def test_node_stack_without_npm_offers_no_cmd(self, tmp_path):
+        # Field-run hardening (2026-12-14): the node stack used to echo
+        # `npm audit` unconditionally — on a box without npm the gate ran
+        # a missing binary and FAILed with (usually empty) output instead
+        # of SKIPping. npm must exist for the cmd to be offered.
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        (wt / "package.json").write_text("{}\n")
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        import shutil as _shutil
+        bash = _shutil.which("bash") or "/bin/bash"
+        r = subprocess.run(
+            [bash, f"{SCRIPTS_DIR}/security-audit.sh", "cmd", str(wt)],
+            capture_output=True, text=True, timeout=10,
+            env={"PATH": str(empty_bin)})
+        assert r.stdout.strip() == "", f"cmd offered without npm: {r.stdout!r}"
+
+    def test_bandit_cmd_keeps_stderr_visible(self, tmp_path):
+        # The bandit command used to carry 2>/dev/null — a crashing bandit
+        # produced a blank 'FAIL security-clean:' bounce (the field run's
+        # IT-0001). stderr must reach the gate's captured output.
+        wt = tmp_path / "wt"
+        wt.mkdir()
+        (wt / "pyproject.toml").write_text("[project]\nname='x'\n")
+        fakebin = tmp_path / "fakebin"
+        fakebin.mkdir()
+        stub = fakebin / "bandit"
+        stub.write_text("#!/bin/sh\necho 'boom: parse error' >&2\nexit 2\n")
+        stub.chmod(0o755)
+        env = {"PATH": f"{fakebin}:{tmp_path}"}
+        import shutil as _shutil
+        bash = _shutil.which("bash") or "/bin/bash"
+        r = subprocess.run(
+            [bash, f"{SCRIPTS_DIR}/security-audit.sh", "cmd", str(wt)],
+            capture_output=True, text=True, timeout=10, env=env)
+        assert "bandit" in r.stdout
+        assert "2>/dev/null" not in r.stdout
+        out = subprocess.run([bash, "-c", r.stdout.strip()],
+                             capture_output=True, text=True, timeout=10,
+                             env=env)
+        assert "boom: parse error" in (out.stderr + out.stdout)
+
+    def test_gates_fail_detail_never_blank(self):
+        # Contract pin: the security gate must fall back to a non-empty
+        # detail when the audit exits non-zero with no output.
+        src = open(f"{SCRIPTS_DIR}/verification-gates.sh").read()
+        assert 'audit command exited $SEC_RC with no output' in src
+
     def test_python_stack_hint_names_bandit(self, tmp_path):
         wt = tmp_path / "wt"
         wt.mkdir()
