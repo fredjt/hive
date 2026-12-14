@@ -479,12 +479,25 @@ def run_shell_command(cmd_line: str, cwd: str | None = None,
         # overlapped a daemon append was blamed: vp-it's read-only
         # `command -v ruff ... ; gh auth status` probe took a "SANDBOX
         # VIOLATION ... flag this in your final message" for a health.log
-        # append. The whole telemetry subtree is excluded from attribution;
-        # real state (tickets/, sprints/, chat/, roster.json, gates.json,
-        # state/) stays covered — a rogue concurrent write there is still
-        # flagged (the backstop does not go blind).
-        mutated = [m for m in mutated
-                   if not m.replace(os.sep, "/").startswith("logs/")]
+        # append. The whole telemetry subtree is excluded from attribution.
+        # K1b (same field run, fresh company): derived state is daemon-owned
+        # too — the rebuild daemon rewrites roster.json and
+        # departments/<dept>/status.json + status-history.jsonl every 60s
+        # ("nothing else writes them", AGENTS.md). The CEO's read-only ls/
+        # find recon overlapped one rebuild window and was blamed for every
+        # department's status files. Derived state is rebuilt from
+        # source-of-truth within a minute of ANY rogue write, so attribution
+        # adds nothing here — exclude it too. Real state (tickets/, sprints/,
+        # chat/, gates.json, state/) stays covered — a rogue concurrent write
+        # there is still flagged (the backstop does not go blind).
+        def _daemon_owned(rel: str) -> bool:
+            p = rel.replace(os.sep, "/")
+            if p.startswith("logs/") or p == "roster.json":
+                return True
+            parts = p.split("/")
+            return (len(parts) == 3 and parts[0] == "departments"
+                    and parts[2] in ("status.json", "status-history.jsonl"))
+        mutated = [m for m in mutated if not _daemon_owned(m)]
         if mutated:
             out["company_mutated"] = mutated
             if SANCTIONED_SCRIPT_RE.search(cmd_line):

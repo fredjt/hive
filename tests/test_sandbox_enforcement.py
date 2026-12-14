@@ -320,6 +320,40 @@ class TestHarnessTelemetryRace:
             f"{res.get('company_mutated')}"
         )
 
+    def test_derived_state_rebuild_is_not_a_violation(
+            self, company, tmp_path, monkeypatch):
+        """K1b (field run 2026-12-14, fresh company): the rebuild daemon
+        rewrites roster.json and departments/<dept>/status.json +
+        status-history.jsonl every 60s. The CEO's read-only ls/find recon
+        overlapped one rebuild window and was blamed for every department's
+        status files — derived state is daemon-owned and rebuilt from
+        source-of-truth within a minute of any rogue write."""
+        derived = [Path(company) / "roster.json",
+                   Path(company) / "departments" / "finance" / "status.json",
+                   Path(company) / "departments" / "finance" /
+                   "status-history.jsonl"]
+        for p in derived:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("")
+        monkeypatch.delenv("HIVE_AGENT_LOG", raising=False)
+        monkeypatch.delenv("HIVE_STREAM_FILE", raising=False)
+        self.company = company
+
+        def writer():
+            time.sleep(0.25)
+            for p in derived:
+                with open(p, "a") as f:
+                    f.write('{"rebuilt": true}\n')
+
+        t = threading.Thread(target=writer)
+        t.start()
+        res = H.run_shell_command("sleep 0.9", company_dir=self.company)
+        t.join()
+        assert "company_mutated" not in res, (
+            f"the rebuild daemon's derived-state write was blamed on the "
+            f"agent: {res.get('company_mutated')}"
+        )
+
     def test_telemetry_and_state_write_split(
             self, company, tmp_path, monkeypatch):
         """K1: within ONE mid-block window, a telemetry append is dropped
