@@ -115,6 +115,7 @@ class _ResolvingLLM(BaseHTTPRequestHandler):
     marker_file = None
     mixed_block = ""
     xml_block = ""
+    loop_block = ""
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -125,7 +126,20 @@ class _ResolvingLLM(BaseHTTPRequestHandler):
         text = "\n".join(
             m.get("content", "") for m in body.get("messages", [])
             if isinstance(m.get("content"), str))
-        if self.mode == "prose":
+        if self.mode == "loop":
+            # I2: EVERY turn is the same malformed markup — the model is
+            # stuck; the breaker must end the run as a parse loop.
+            content = self.loop_block
+        elif self.mode == "recover":
+            # I2: two malformed turns, then a well-formed fence turn —
+            # the streak must RESET on real execution, never trip.
+            if "Action results:" in text:
+                content = "Done."
+            elif len(getattr(self.server, "requests", [])) <= 2:
+                content = self.loop_block
+            else:
+                content = self.correct_block
+        elif self.mode == "prose":
             content = ("All done with the analysis. No further action "
                        "needed.")
         elif self.mode == "mixed":
@@ -167,11 +181,13 @@ def _start_stub(handler):
     return f"http://127.0.0.1:{port}", server
 
 
-def _run_harness(base_url, tmp_path, timeout=60):
+def _run_harness(base_url, tmp_path, timeout=60, extra_env=None):
     company = tmp_path / "company"
     company.mkdir(exist_ok=True)
     env = {**os.environ, "HIVE_API_BASE": base_url, "HIVE_MODEL": "stub",
            "COMPANY_DIR": str(company)}
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         [sys.executable, str(HARNESS_PATH), "--no-mcp",
          "--api-base", base_url, "--model", "stub", "--max-turns", "10",
@@ -279,6 +295,69 @@ def test_tool_call_xml_turn_executes_without_correction(tmp_path):
         assert result.get("num_actions", 0) >= 1, result
     finally:
         _ResolvingLLM.mode = "broken"
+        server.shutdown()
+
+
+# The I2 field shape: tool_call markup with NO closing tag at all —
+# _tool_call_xml cannot read it, _near_miss flags it, PARSE_CORRECTION is
+# fed back, and a stuck model repeats it forever (the CEO's 35-round burn).
+STUCK_BLOCK = "< tool_call>\n< function=bash>\n<parameter=echo stuck forever"
+
+
+def test_parse_loop_breaker_ends_the_run_named(tmp_path):
+    """I2 (IT-0003): consecutive zero-action parse failures must abort the
+    run as subtype 'parse-loop' (exit 1) — not burn the whole max-turns
+    budget and die an opaque 'max-turns' death."""
+    _ResolvingLLM.mode = "loop"
+    marker = tmp_path / "loop-marker.txt"
+    _ResolvingLLM.loop_block = STUCK_BLOCK
+    base_url, server = _start_stub(_ResolvingLLM)
+    try:
+        proc, events, last = _run_harness(
+            base_url, tmp_path,
+            extra_env={"HIVE_PARSE_LOOP_LIMIT": "3"})
+        assert proc.returncode == 1, proc.stdout[-400:]
+        result = json.loads(last)
+        assert result.get("type") == "result"
+        assert result.get("is_error") is True
+        assert result.get("subtype") == "parse-loop", result
+        assert result.get("num_actions", -1) == 0, result
+        assert not marker.exists()
+        # One parse-warning per stuck turn — the stream names the spelling.
+        warnings = [e for e in events if e.get("type") == "parse-warning"]
+        assert len(warnings) >= 3, warnings
+        assert "tool_call" in warnings[0].get("text", "")
+        # The breaker fired AT the limit, not at max-turns (10 in the stub
+        # run): 3 correction turns, done.
+        assert result.get("num_turns", 99) <= 5, result
+    finally:
+        server.shutdown()
+
+
+def test_parse_loop_streak_resets_on_real_execution(tmp_path):
+    """I2: the breaker counts CONSECUTIVE failures — two malformed turns
+    followed by a well-formed fence turn that executes must NOT trip it
+    (the alternating CEO pattern is progress, not a loop)."""
+    _ResolvingLLM.mode = "recover"
+    marker = tmp_path / "recover-marker.txt"
+    _ResolvingLLM.loop_block = STUCK_BLOCK
+    _ResolvingLLM.correct_block = (
+        "```bash\necho recovered > %s\n```" % shlex.quote(str(marker)))
+    base_url, server = _start_stub(_ResolvingLLM)
+    try:
+        proc, events, last = _run_harness(
+            base_url, tmp_path,
+            extra_env={"HIVE_PARSE_LOOP_LIMIT": "3"})
+        assert proc.returncode == 0, proc.stdout[-400:]
+        result = json.loads(last)
+        assert result.get("is_error") is False, result
+        assert result.get("subtype") == "final", result
+        assert marker.exists(), "the recovered turn never executed"
+        assert marker.read_text().strip() == "recovered"
+        assert not [e for e in events
+                    if e.get("type") == "result"
+                    and e.get("subtype") == "parse-loop"], events
+    finally:
         server.shutdown()
 
 

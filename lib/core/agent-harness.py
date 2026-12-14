@@ -904,6 +904,13 @@ def run_agent(
     # flagged mutations post-execution).
     sandbox_blocked = 0
     sandbox_violations = 0
+    # I2 (IT-0003, field run 2026-12-13): consecutive zero-action parse
+    # failures — the CEO burned 35 of its 50 turns on PARSE_CORRECTION
+    # round-trips and died subtype "max-turns", an opaque verdict for a
+    # format problem. PARSE_LOOP_LIMIT consecutive such turns abort the
+    # run as subtype "parse-loop" (is_error, exit 1) with the diagnosis
+    # named in the result. ANY real action execution resets the streak.
+    consecutive_parse_failures = 0
 
     while num_turns < max_turns:
         # Call the LLM
@@ -981,6 +988,13 @@ def run_agent(
                 messages.append({"role": "assistant", "content": assistant_text})
                 messages.append({"role": "user", "content": PARSE_CORRECTION})
                 num_turns += 1
+                # I2: a zero-action correction round-trip counts toward
+                # the parse-loop breaker.
+                consecutive_parse_failures += 1
+                if consecutive_parse_failures >= PARSE_LOOP_LIMIT:
+                    return _parse_loop_result(
+                        num_turns, total_actions, total_cost_usd,
+                        start_time, sandbox_blocked, sandbox_violations)
                 continue
             # Genuinely no command intent (plain prose) — final response.
             messages.append({"role": "assistant", "content": assistant_text})
@@ -1103,6 +1117,18 @@ def run_agent(
                 "execute; only the fenced ```bash / ```mcp blocks ran. "
                 "Re-issue any intended call from the dropped markup in the "
                 "canonical fence form.")
+
+        # I2: a turn that executed NOTHING but fed back parse-failure
+        # corrections (mcp-parse-failed sentinels) counts toward the
+        # breaker too; any real execution resets the streak.
+        if any(a["type"] in ("bash", "mcp") for a in actionable):
+            consecutive_parse_failures = 0
+        elif any(a["type"] == "mcp-parse-failed" for a in actions):
+            consecutive_parse_failures += 1
+            if consecutive_parse_failures >= PARSE_LOOP_LIMIT:
+                return _parse_loop_result(
+                    num_turns, total_actions, total_cost_usd,
+                    start_time, sandbox_blocked, sandbox_violations)
 
         if exit_code is not None:
             print(json.dumps({"type": "tool_use", "tool": "bash",
@@ -1588,6 +1614,50 @@ def _near_miss_command_intent(text: str) -> bool:
         if re.search(r'(?m)^\s*(?:bash|mcp)\s*$', tail):
             return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# I2: the parse-loop circuit breaker (IT-0003, field run 2026-12-13)
+# ---------------------------------------------------------------------------
+
+# PARSE_CORRECTION alone does not retrain a model stuck on an unparseable
+# tool-call spelling — the fresh company's CEO ate 35 consecutive
+# correction round-trips and died subtype "max-turns", a verdict that
+# hides the cause and burns ~10-15k tokens per dead turn. After
+# PARSE_LOOP_LIMIT consecutive zero-action parse failures the run ends as
+# subtype "parse-loop" (is_error, exit 1): fast, and named for the actual
+# failure. I1 removed the dominant trigger (tool_call XML now parses),
+# this is the safety net for whatever malformed spelling comes next.
+# Deployment override: HIVE_PARSE_LOOP_LIMIT.
+try:
+    PARSE_LOOP_LIMIT = max(2, int(os.environ.get("HIVE_PARSE_LOOP_LIMIT", "8")))
+except ValueError:
+    PARSE_LOOP_LIMIT = 8
+
+
+def _parse_loop_result(num_turns, total_actions, total_cost_usd,
+                       start_time, sandbox_blocked, sandbox_violations):
+    """I2: the result event for a breaker-tripped parse loop — same shape
+    as the other verdicts, subtype names the failure mode."""
+    end_time = datetime.now(timezone.utc)
+    return {
+        "type": "result",
+        "is_error": True,
+        "subtype": "parse-loop",
+        "num_turns": num_turns,
+        "num_actions": total_actions,
+        "sandbox_blocked": sandbox_blocked,
+        "sandbox_violations": sandbox_violations,
+        "duration_ms": int((end_time - start_time).total_seconds() * 1000),
+        "total_cost_usd": total_cost_usd,
+        "result": (
+            f"Parse loop: {PARSE_LOOP_LIMIT} consecutive turns emitted "
+            "command markup the parser could not read (a PARSE_CORRECTION "
+            "was fed back after each). Aborting so the failure is named "
+            "instead of hiding behind a max-turns timeout (IT-0003). "
+            "Check the stream's parse-warning events for the spelling the "
+            "model is stuck on."),
+    }
 
 
 # ---------------------------------------------------------------------------
