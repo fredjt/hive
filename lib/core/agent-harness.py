@@ -1087,7 +1087,12 @@ def run_agent(
         # near-miss markup ALONGSIDE real actions means part of the reply
         # was discarded — say so, or the model plans on calls that never
         # happened. Zero-action turns with markup are handled by C2 above.
-        if _near_miss_command_intent(assistant_text):
+        # I1: the near-miss probe runs on the text minus the tool_call XML
+        # blocks parse_actions just accepted — well-formed markup is no
+        # longer "dropped", and only genuinely unreadable markup earns
+        # the note.
+        if _near_miss_command_intent(
+                _strip_tool_call_xml(assistant_text, no_mcp=no_mcp)):
             print(json.dumps({"type": "parse-warning",
                               "turn": num_turns + 1,
                               "reason": "dropped-markup-in-mixed-turn",
@@ -1208,6 +1213,136 @@ def _strip_keyword_line(cmd: str) -> str:
     return (m.group(1).strip() if m else cmd)
 
 
+# ---------------------------------------------------------------------------
+# I1 (field run 2026-12-13): tool-call XML — the fourth accepted block form
+# ---------------------------------------------------------------------------
+# Qwen-family GGUF models served by llama-server serialize tool calls as
+# tool_call-style XML even after the PARSE_CORRECTION nudge — the fresh
+# company's CEO burned 35 of its 50 turns on parse-warning round-trips and
+# died at max-turns with no plan, because the model kept flipping between
+# the accepted fence form and this block (spaces inside the tag punctuation
+# are the model's own spelling; both spaced and glued variants match):
+#
+#   < tool_call>
+#   < function=bash>
+#   <parameter=echo hi>
+#   < /parameter>
+#   < /function>
+#   < /tool_call>
+#
+# The harness already treats this markup as command INTENT
+# (_near_miss_command_intent) — I1 makes it also command OUTPUT: a
+# well-formed block parses into a real action instead of a warning
+# round-trip. The lenient contract matches the fence forms: the payload is
+# whatever sits between the <parameter= opening (or the function tag, when
+# the parameter tag is missing) and the first closing tag; a block with no
+# closing tag at all stays a near-miss and is fed back by the correction
+# path.
+# The closing sequence: the first closer ends the payload, and any run of
+# further closers (< /function>, < /tool_call>, …) is consumed with it —
+# otherwise the wrapper's leftovers survive the strip and re-trip the
+# near-miss detector on a block that fully parsed.
+_TOOL_CALL_CLOSER = r'<\s*/\s*(?:parameter|function|tool_call)\s*>'
+_TOOL_CALL_BODY_CLOSE = _TOOL_CALL_CLOSER + r'(?:\s*' + _TOOL_CALL_CLOSER + r')*'
+_TOOL_CALL_WRAPPER_OPEN = r'(?:<\s*tool_call\s*>\s*)?'
+_TOOL_CALL_PARAM_OPEN = r'(?:<\s*parameter\s*=\s*)?'
+
+_TOOL_CALL_BASH_RX = re.compile(
+    _TOOL_CALL_WRAPPER_OPEN
+    + r'<\s*function\s*=\s*bash\s*>\s*'
+    + _TOOL_CALL_PARAM_OPEN
+    + r'(.*?)'
+    + _TOOL_CALL_BODY_CLOSE,
+    re.DOTALL | re.IGNORECASE)
+
+# An MCP-shaped block: any function= name other than bash. The payload is
+# the same tool_name(args) argument string the mcp fences carry (or a JSON
+# object), so it routes through _append_mcp_action unchanged.
+_TOOL_CALL_MCP_RX = re.compile(
+    _TOOL_CALL_WRAPPER_OPEN
+    + r'<\s*function\s*=\s*(?!bash\b)([A-Za-z_][\w-]*)\s*>\s*'
+    + _TOOL_CALL_PARAM_OPEN
+    + r'(.*?)'
+    + _TOOL_CALL_BODY_CLOSE,
+    re.DOTALL)
+
+# Closed fence spans — the XML scan works on a copy with these blanked so
+# markup INSIDE a fence belongs to the fence parser alone (G2 pins XML in
+# an ```mcp fence to the mcp-parse-failed sentinel; double-parsing it
+# would both invent a phantom tool call and break that contract).
+_CLOSED_FENCE_RX = re.compile(r'```.*?```', re.DOTALL)
+
+
+def _mask_closed_fences(text: str) -> str:
+    """Blank every closed fence span (length-preserving, so positions of
+    everything else stay aligned)."""
+    def _blank(m):
+        return re.sub(r'[^\n]', ' ', m.group(0))
+    return _CLOSED_FENCE_RX.sub(_blank, text)
+
+
+def _clean_tool_call_payload(payload: str) -> str:
+    """Trim a captured tool_call payload: drop a stray '<parameter=' the
+    optional open-tag group did not consume (defensive — the group eats
+    the normal spelling), strip surrounding whitespace, and drop ONE
+    trailing '>' — the closing bracket of models that punctuate the
+    parameter tag (<parameter=CMD>). The field spelling leaves the
+    payload un-punctuated, so the rule only ever fires on the punctuated
+    variant; a command whose payload genuinely ends in a bare '>' is not
+    valid shell anyway."""
+    payload = re.sub(r'^\s*<\s*parameter\s*=\s*', '', payload)
+    payload = payload.strip()
+    if payload.endswith('>'):
+        payload = payload[:-1].rstrip()
+    return payload
+
+
+def _tool_call_xml_actions(text: str, no_mcp: bool = False) -> list:
+    """[(position, action), ...] for every well-formed tool_call XML block
+    in text. Closed fences are masked first — see _CLOSED_FENCE_RX."""
+    scan = _mask_closed_fences(text)
+    out = []
+    for m in _TOOL_CALL_BASH_RX.finditer(scan):
+        cmd = _clean_tool_call_payload(m.group(1))
+        if cmd:
+            out.append((m.start(), {"type": "bash", "command": cmd}))
+    if not no_mcp:
+        for m in _TOOL_CALL_MCP_RX.finditer(scan):
+            name = _normalize_tool_name(m.group(1))
+            payload = _clean_tool_call_payload(m.group(2))
+            if not payload:
+                continue
+            args = None
+            if payload.startswith("{"):
+                try:
+                    parsed = json.loads(payload)
+                    if isinstance(parsed, dict):
+                        args = parsed
+                except (json.JSONDecodeError, ValueError):
+                    args = None
+            if args is not None:
+                out.append((m.start(),
+                            {"type": "mcp", "name": name, "args": args}))
+                continue
+            tmp = []
+            _append_mcp_action(tmp, f"{name}({payload})")
+            for a in tmp:
+                out.append((m.start(), a))
+    return out
+
+
+def _strip_tool_call_xml(text: str, no_mcp: bool = False) -> str:
+    """Remove the well-formed tool_call XML blocks parse_actions accepts,
+    wrappers included, so near-miss detection only fires on markup the
+    parser could NOT read. A turn whose every block parsed must not earn
+    the G3 'dropped markup' note; a malformed block survives the strip
+    and still counts as a near-miss."""
+    out = _TOOL_CALL_BASH_RX.sub("", text)
+    if not no_mcp:
+        out = _TOOL_CALL_MCP_RX.sub("", out)
+    return out
+
+
 def parse_actions(text: str, no_mcp: bool = False,
                   mcp_url: str | None = None, cwd: str | None = None,
                   company_dir: str | None = None) -> list[dict]:
@@ -1217,22 +1352,28 @@ def parse_actions(text: str, no_mcp: bool = False,
       [{"type": "bash", "command": "..."}, ...]
       [{"type": "mcp", "name": "...", "args": {...}}, ...]
 
-    Three block forms are accepted for bash and mcp (and SYSTEM_PROMPT
-    documents exactly these — a prompt example the parser cannot read is
-    a zero-action "success", the 2026-11-06 field-run failure):
-      standard form:   ```bash\n<cmd>\n```   the language-tagged fence the
-                          models emit by default; every dropped CEO/VP/IC turn
-                          of the field run used it
-      fence-line form: ```bash:<cmd>```       (the keyword glued to the fence)
-      bare-fence form: ```\nbash: <cmd>\n``` (a lone fence, then a line
-                                      starting with the keyword)
+    Four block forms are accepted for bash and mcp. The first three are
+    what SYSTEM_PROMPT documents (a prompt example the parser cannot read
+    is a zero-action "success", the 2026-11-06 field-run failure):
+      standard form:   the ```bash language-tagged fence — the form models
+                       emit by default; every dropped CEO/VP/IC turn of the
+                       field run used it
+      fence-line form: the keyword glued to the fence (```bash:<cmd>```)
+      bare-fence form: a lone fence, then a line starting with the keyword
 
-    Item 3: a bash command whose whole body is an mcp__<server>__name(args)
-    call is routed to MCP (it used to run as a shell command and syntax-
-    error) — the mcp__ shape is unambiguous, so no plain bash command is
-    ever mis-routed.
+    The fourth is the tool-call XML block (I1 — field run 2026-12-13, the
+    Qwen/llama-server serialization models emit natively; NOT taught in
+    the prompt, accepted because the correction nudge demonstrably does
+    not retrain it): a < tool_call> wrapper around < function=bash> /
+    < function=<tool_name>>, payload in <parameter=...> ... closers.
+
+    Actions come back in DOCUMENT order across all forms (a turn may mix
+    fences and XML blocks). Item 3: a bash command whose whole body is an
+    mcp__<server>__name(args) call is routed to MCP (it used to run as a
+    shell command and syntax-error) — the mcp__ shape is unambiguous, so
+    no plain bash command is ever mis-routed.
     """
-    actions = []
+    positioned: list = []  # (start, action) — sorted into document order
 
     bash_fences = (
         r'```bash[ \t]*\n(.*?)\n?```',     # standard form (preferred)
@@ -1243,7 +1384,8 @@ def parse_actions(text: str, no_mcp: bool = False,
         for match in re.finditer(rx, text, re.DOTALL):
             cmd = _strip_keyword_line(match.group(1).strip())
             if cmd:
-                actions.append({"type": "bash", "command": cmd})
+                positioned.append((match.start(),
+                                   {"type": "bash", "command": cmd}))
 
     # mcp blocks (only if MCP is enabled), the same three forms.
     if not no_mcp:
@@ -1256,7 +1398,16 @@ def parse_actions(text: str, no_mcp: bool = False,
             for match in re.finditer(rx, text, re.DOTALL):
                 block = _strip_keyword_line(match.group(1).strip())
                 if block:
-                    _append_mcp_action(actions, block)
+                    tmp = []
+                    _append_mcp_action(tmp, block)
+                    for a in tmp:
+                        positioned.append((match.start(), a))
+
+    # I1: tool_call XML blocks (bash + mcp shapes), fence interiors masked.
+    positioned.extend(_tool_call_xml_actions(text, no_mcp=no_mcp))
+
+    positioned.sort(key=lambda pair: pair[0])
+    actions = [a for _, a in positioned]
 
     # Item 3: an MCP call typed INSIDE a bash block — the field run's
     # ```bash: mcp__hive__ticket_get(dept="hr", ...)``` — used to run as a
@@ -1270,7 +1421,9 @@ def parse_actions(text: str, no_mcp: bool = False,
             if (a["type"] == "bash"
                     and re.match(r'^\s*mcp__\w+__\w+\s*\(.*\)\s*$',
                                  a["command"], re.DOTALL)):
-                _append_mcp_action(routed, a["command"].strip())
+                tmp = []
+                _append_mcp_action(tmp, a["command"].strip())
+                routed.extend(tmp)
             else:
                 routed.append(a)
         actions = routed
@@ -1392,8 +1545,11 @@ PARSE_CORRECTION = (
     "or, for MCP tools:\n"
     "```mcp\ntool_name(arg=value, arg2=value2)\n```\n"
     "(The keyword-glued ```bash: <cmd>``` and bare-fence-with-keyword "
-    "spellings also work. Do not wrap commands in any other markup — no "
-    "tool-call tags, no function= lines.) Retry the command now."
+    "spellings also work. Tool-call XML blocks — a < tool_call> wrapper "
+    "around < function=bash> / < function=<tool_name>> with the payload "
+    "in < parameter=...> — are accepted too, but prefer the fence forms. "
+    "Do not use any other markup: no function= lines, no JSON envelopes.) "
+    "Retry the command now."
 )
 
 

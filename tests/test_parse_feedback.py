@@ -114,6 +114,7 @@ class _ResolvingLLM(BaseHTTPRequestHandler):
     correct_block = ""
     marker_file = None
     mixed_block = ""
+    xml_block = ""
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -134,6 +135,13 @@ class _ResolvingLLM(BaseHTTPRequestHandler):
                 content = "Done."
             else:
                 content = self.mixed_block
+        elif self.mode == "xml":
+            # I1: a well-formed tool_call XML turn — parses and executes
+            # with zero correction round-trips; then plain prose ends it.
+            if "Action results:" in text:
+                content = "Done."
+            else:
+                content = self.xml_block
         elif "I could not parse that command" in text:
             if "Action results:" in text:
                 content = "Done."
@@ -235,6 +243,42 @@ def test_plain_prose_final_has_zero_actions(tmp_path):
         assert result.get("subtype") == "final"
         assert result.get("num_actions") == 0, result
     finally:
+        server.shutdown()
+
+
+def test_tool_call_xml_turn_executes_without_correction(tmp_path):
+    """I1 (field run 2026-12-13: the CEO died at max-turns after 35
+    parse-warning round-trips because its model serialized tool calls as
+    tool_call XML): a well-formed XML turn must execute as a real action
+    with NO parse-warning and no correction feedback — the format is
+    accepted, not nudged."""
+    _ResolvingLLM.mode = "xml"
+    marker = tmp_path / "xml-marker.txt"
+    _ResolvingLLM.xml_block = (
+        "Let me check the configuration.\n\n"
+        "< tool_call>\n"
+        "< function=bash>\n"
+        "<parameter=echo xml-ok > %s\n"
+        "< /parameter>\n"
+        "< /function>\n"
+        "< /tool_call>"
+    ) % shlex.quote(str(marker))
+    base_url, server = _start_stub(_ResolvingLLM)
+    try:
+        proc, events, last = _run_harness(base_url, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        warnings = [e for e in events if e.get("type") == "parse-warning"]
+        assert warnings == [], (
+            f"well-formed XML must not earn a parse-warning: {warnings}")
+        assert marker.exists(), "the XML block's command never executed"
+        assert marker.read_text().strip() == "xml-ok"
+        result = json.loads(last)
+        assert result.get("type") == "result"
+        assert result.get("is_error") is False, result
+        assert result.get("subtype") == "final", result
+        assert result.get("num_actions", 0) >= 1, result
+    finally:
+        _ResolvingLLM.mode = "broken"
         server.shutdown()
 
 

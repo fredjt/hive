@@ -113,6 +113,125 @@ def test_parse_actions_standard_fence(text, expected):
             assert a["command"] == n, f"{text!r} -> {a}"
 
 
+# ── I1: tool-call XML (field run 2026-12-13) ────────────────────────
+# Qwen-family GGUF models on llama-server serialize tool calls as
+# tool_call-style XML even after the PARSE_CORRECTION nudge: the fresh
+# company's CEO burned 35 of its 50 turns on parse-warning round-trips
+# and died at max-turns with no plan. A well-formed block must parse
+# into a real action like any other form.
+
+XML_CASES = [
+    # The exact field-run spelling: spaced tag punctuation, the payload
+    # un-punctuated before the closer.
+    ('< tool_call>\n< function=bash>\n'
+     '<parameter=echo "=== x ==="; ls "$HIVE_ROOT/lib"< /parameter>\n'
+     '< /function>\n< /tool_call>',
+     [("bash", 'echo "=== x ==="; ls "$HIVE_ROOT/lib"', None)]),
+    # Punctuated variant — the parameter tag closed with '>' — the
+    # trailing bracket is not part of the command.
+    ('< tool_call>\n< function=bash>\n<parameter=echo hi>\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo hi", None)]),
+    # Glued tags, no wrapper, no parameter tag.
+    ('< function=bash>\necho plain\n< /function>',
+     [("bash", "echo plain", None)]),
+    # Missing < /parameter> closer — < /function> ends the payload.
+    ('< tool_call>\n< function=bash>\n<parameter=cat x.json\n'
+     '< /function>\n< /tool_call>',
+     [("bash", "cat x.json", None)]),
+    # Multi-line payload (heredoc) up to the closer.
+    ('< tool_call>\n< function=bash>\n'
+     "<parameter=cat > /tmp/f << 'EOF'\nline1\nline2\nEOF\n"
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "cat > /tmp/f << 'EOF'\nline1\nline2\nEOF", None)]),
+    # Two blocks in one turn — both run, in document order.
+    ('< tool_call>\n< function=bash>\n<parameter=echo one>\n'
+     '< /parameter>\n< /function>\n< /tool_call>\n'
+     '< tool_call>\n< function=bash>\n<parameter=echo two>\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo one", None), ("bash", "echo two", None)]),
+    # Fence + XML in one turn — document order across the forms.
+    ('```bash\necho fence\n```\n'
+     '< tool_call>\n< function=bash>\n<parameter=echo xml>\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("bash", "echo fence", None), ("bash", "echo xml", None)]),
+    # MCP-shaped block: key=value payload.
+    ('< tool_call>\n< function=ticket_create>\n'
+     '<parameter=dept="it", type="bug", priority="high">\n'
+     '< /parameter>\n< /function>\n< /tool_call>',
+     [("mcp", "ticket_create", MCP_ARGS)]),
+    # MCP-shaped block: JSON-object payload.
+    ('< function=chat_send><parameter={"channel": "leadership", '
+     '"message": "hi, there"}>< /parameter>< /function>',
+     [("mcp", "chat_send",
+       {"channel": "leadership", "message": "hi, there"})]),
+]
+
+
+@pytest.mark.parametrize("text, expected", XML_CASES,
+                         ids=[f"xml-{i}" for i in range(len(XML_CASES))])
+def test_parse_actions_tool_call_xml(text, expected):
+    """I1: the tool_call XML block — the serialization Qwen/llama-server
+    models emit natively — parses to the right action."""
+    actions = HARNESS.parse_actions(text)
+    got = [(a["type"], a.get("command") or a.get("name")) for a in actions]
+    want = [(t, n) for t, n, _ in expected]
+    assert got == want, f"{text!r} -> {actions}"
+    for a, (t, n, args) in zip(actions, expected):
+        if t == "mcp":
+            assert a["args"] == args, f"{text!r} -> {a}"
+        else:
+            assert a["command"] == n, f"{text!r} -> {a}"
+
+
+def test_tool_call_xml_broken_block_is_still_a_near_miss():
+    """A block with no closer at all did not parse — it must stay a
+    near-miss (the correction path feeds it back), not a silent drop."""
+    broken = '< tool_call>\n< function=bash>\n<parameter=echo hi'
+    assert HARNESS.parse_actions(broken) == []
+    assert HARNESS._near_miss_command_intent(broken) is True
+    # The strip leaves it in place (only WELL-FORMED blocks are removed).
+    assert HARNESS._strip_tool_call_xml(broken) == broken
+
+
+def test_strip_tool_call_xml_clears_only_parsed_blocks():
+    """The G3 note probe runs on the stripped text: a turn whose blocks
+    all parsed must not earn a 'dropped markup' note; malformed markup
+    alongside parsed blocks must."""
+    good = ('< tool_call>\n< function=bash>\n<parameter=echo one>\n'
+            '< /parameter>\n< /function>\n< /tool_call>')
+    stripped = HARNESS._strip_tool_call_xml(good)
+    assert HARNESS._near_miss_command_intent(stripped) is False
+    mixed = good + '\n< tool_call>\n< function=bash>\n<parameter=oops'
+    stripped = HARNESS._strip_tool_call_xml(mixed)
+    assert HARNESS._near_miss_command_intent(stripped) is True
+    assert "oops" in stripped
+
+
+def test_tool_call_xml_disabled_for_mcp_under_no_mcp():
+    """--no-mcp runs parse the bash shape but never an MCP-shaped one
+    (the fence mcp forms are disabled the same way)."""
+    mcp_text = ('< function=ticket_create>\n<parameter=dept="it">\n'
+                '< /parameter>\n< /function>')
+    assert HARNESS.parse_actions(mcp_text, no_mcp=True) == []
+    assert len(HARNESS.parse_actions(mcp_text)) == 1
+    bash_text = ('< tool_call>\n< function=bash>\n<parameter=ls>\n'
+                 '< /parameter>\n< /function>\n< /tool_call>')
+    assert len(HARNESS.parse_actions(bash_text, no_mcp=True)) == 1
+
+
+def test_tool_call_xml_inside_closed_fence_belongs_to_the_fence():
+    """Fence interiors are masked for the XML scan: markup inside a
+    closed fence is the fence parser's business alone (the G2 sentinel
+    contract) — the XML parser must not double-parse it into a phantom
+    tool call."""
+    text = ('```mcp\n< tool_call>\n< function=mcp>\n'
+            '< parameter=name value="ticket_create"\n</ tool_call>\n```')
+    acts = HARNESS.parse_actions(text)
+    assert not [a for a in acts if a["type"] == "mcp"], acts
+    assert len([a for a in acts if a["type"] == "mcp-parse-failed"]) == 1
+
+
 def test_standard_fence_is_not_double_parsed():
     """The three fence regexes are disjoint (they key off what follows
     the opening ```): a single standard block yields exactly one action,
