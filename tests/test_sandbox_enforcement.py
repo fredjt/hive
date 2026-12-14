@@ -199,6 +199,42 @@ class TestRmTmpAllowance:
 # ---------------------------------------------------------------------------
 # 2. Backstop: post-execution snapshot of .company
 # ---------------------------------------------------------------------------
+class TestDaemonOwnedExclusion:
+    """Field run 2026-12-14 (hive-test): the IT-0002 tester finished its
+    ticket but was failed (exit 1, sandbox-violation) because the
+    company-health daemon rewrote status/last-* inside one command's
+    snapshot window. Daemon-owned derived state must not be attributed to
+    agent commands; every other path keeps the backstop's teeth."""
+
+    def test_daemon_churn_not_flagged_agent_write_still_is(self, company, tmp_path):
+        import threading
+        import time
+        cd = Path(company)
+        (cd / "status").mkdir(exist_ok=True)
+        health = cd / "status" / "last-ticket-disk-report"
+        health.write_text("old\n")
+        org = cd / "org-chart.json"
+        org.write_text("{}\n")
+        note = cd / "notes.md"
+
+        def daemon():
+            time.sleep(0.25)
+            health.write_text("new\n")
+            org.write_text('{"rev": 2}\n')
+            note.write_text("a real write nothing else owns\n")
+
+        t = threading.Thread(target=daemon)
+        t.start()
+        try:
+            res = H.run_shell_command("sleep 1", cwd=str(tmp_path))
+        finally:
+            t.join()
+        assert res.get("ok"), res
+        mutated = res.get("company_mutated") or []
+        assert mutated == ["notes.md"], \
+            f"daemon churn leaked into the violation set: {mutated!r}"
+
+
 class TestSnapshotBackstop:
     def test_policy_passing_command_that_mutates_company_is_flagged(self, company, tmp_path):
         """`python3 writer.py` passes the policy (no -c, no .company mention)

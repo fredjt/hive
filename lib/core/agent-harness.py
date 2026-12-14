@@ -549,6 +549,18 @@ def run_shell_command(cmd_line: str, cwd: str | None = None,
             p = rel.replace(os.sep, "/")
             if p.startswith("logs/") or p == "roster.json":
                 return True
+            # Field run 2026-12-14 (hive-test): company-health.sh rewrites
+            # status/last-ticket-disk-report and status/last-worktree-
+            # cleanup, and the org-chart-rebuild daemon rewrites
+            # org-chart.json — concurrent writes landing inside a command's
+            # before/after window were attributed to the AGENT, failing a
+            # completed run (IT-0002's tester: exit 1, sandbox-violation,
+            # work intact). Derived state is rebuilt from ticket state
+            # every 60s, so excluding these costs no detection: real agent
+            # writes to .company are still blocked statically
+            # (is_safe_command) and still snapshotted everywhere else.
+            if p.startswith("status/") or p == "org-chart.json":
+                return True
             parts = p.split("/")
             return (len(parts) == 3 and parts[0] == "departments"
                     and parts[2] in ("status.json", "status-history.jsonl"))
