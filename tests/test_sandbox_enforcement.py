@@ -236,9 +236,17 @@ class TestHarnessTelemetryRace:
 
     The stream file is already excluded via HIVE_STREAM_FILE (the
     2026-11-08 CI flake, same race, same fix). The runner-side per-agent
-    log is excluded the same way via HIVE_AGENT_LOG — and only that path:
-    any OTHER concurrent .company write (a daemon's, a rogue command's)
-    must still be flagged."""
+    log is excluded the same way via HIVE_AGENT_LOG.
+
+    K1 escalation (2026-12-14 field run, vp-it): path-exact exclusion
+    proved too narrow. company-health.sh appends logs/health.log on a
+    TIMER — a read-only `command -v ruff ...; gh auth status` probe whose
+    execution window overlapped one append was blamed with "SANDBOX
+    VIOLATION ... flag this in your final message" for a write it never
+    made. The whole logs/ telemetry subtree is now excluded from
+    attribution (llm-usage.log, mcp-server.log, logs/active/ are all
+    daemon-written too); real state (tickets/, sprints/, state/, ...) is
+    still fully covered — a rogue concurrent write THERE is flagged."""
 
     def _append_mid_block(self, path, delay=0.25, block=0.9):
         def writer():
@@ -278,9 +286,28 @@ class TestHarnessTelemetryRace:
 
     def test_unrelated_concurrent_write_still_flagged(
             self, company, tmp_path, monkeypatch):
-        # Control: the exclusion is path-exact. A daemon write to any
-        # OTHER .company path during the block is still a flagged
-        # mutation — the backstop does not go blind.
+        # Control (K1: the control path moved out of logs/ — a telemetry
+        # append is no longer a violation). A daemon write to REAL state
+        # during the block is still a flagged mutation — the backstop does
+        # not go blind.
+        rogue = Path(company) / "state" / "daemon-write.json"
+        rogue.parent.mkdir(parents=True, exist_ok=True)
+        rogue.write_text("")
+        monkeypatch.delenv("HIVE_AGENT_LOG", raising=False)
+        monkeypatch.delenv("HIVE_STREAM_FILE", raising=False)
+        self.company = company
+        res = self._append_mid_block(rogue)
+        assert res.get("company_mutated") == ["state/daemon-write.json"], (
+            f"an unrelated concurrent .company write went unflagged: {res}"
+        )
+
+    def test_health_log_append_is_not_a_violation(
+            self, company, tmp_path, monkeypatch):
+        """K1 (field run 2026-12-14): company-health.sh's timer append to
+        logs/health.log landing mid-block must NOT be blamed on the
+        agent's command — the false "SANDBOX VIOLATION ... flag this in
+        your final message" on vp-it's read-only probe is the regression
+        this pins."""
         health = Path(company) / "logs" / "health.log"
         health.parent.mkdir(parents=True, exist_ok=True)
         health.write_text("")
@@ -288,8 +315,39 @@ class TestHarnessTelemetryRace:
         monkeypatch.delenv("HIVE_STREAM_FILE", raising=False)
         self.company = company
         res = self._append_mid_block(health)
-        assert res.get("company_mutated") == ["logs/health.log"], (
-            f"an unrelated concurrent .company write went unflagged: {res}"
+        assert "company_mutated" not in res, (
+            f"the health daemon's own append was blamed on the agent: "
+            f"{res.get('company_mutated')}"
+        )
+
+    def test_telemetry_and_state_write_split(
+            self, company, tmp_path, monkeypatch):
+        """K1: within ONE mid-block window, a telemetry append is dropped
+        and a real-state append is kept — both sides of the line in a
+        single command."""
+        health = Path(company) / "logs" / "health.log"
+        rogue = Path(company) / "tickets" / "IT-9999" / "ticket.json"
+        health.parent.mkdir(parents=True, exist_ok=True)
+        rogue.parent.mkdir(parents=True, exist_ok=True)
+        health.write_text("")
+        rogue.write_text("")
+        monkeypatch.delenv("HIVE_AGENT_LOG", raising=False)
+        monkeypatch.delenv("HIVE_STREAM_FILE", raising=False)
+        self.company = company
+
+        def writer():
+            time.sleep(0.25)
+            for p in (health, rogue):
+                with open(p, "a") as f:
+                    f.write('{"type": "tool_result"}\n')
+
+        t = threading.Thread(target=writer)
+        t.start()
+        res = H.run_shell_command("sleep 0.9", company_dir=self.company)
+        t.join()
+        assert res.get("company_mutated") == ["tickets/IT-9999/ticket.json"], (
+            f"expected the state write flagged and the telemetry write "
+            f"dropped, got: {res}"
         )
 
 

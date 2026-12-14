@@ -470,6 +470,21 @@ def run_shell_command(cmd_line: str, cwd: str | None = None,
             except ValueError:
                 continue  # different drive (Windows) — cannot relativize
             mutated = [m for m in mutated if m != rel]
+        # K1 (field run 2026-12-14, vp-it): the path-exact exclusions above
+        # cover the two KNOWN harness writers, but .company/logs/ is the
+        # telemetry TREE — company-health.sh appends health.log on a timer,
+        # independent of any agent command; llm-usage.log, mcp-server.log
+        # and logs/active/ are daemon-written too. The mtime diff cannot
+        # tell processes apart, so ANY command whose execution window
+        # overlapped a daemon append was blamed: vp-it's read-only
+        # `command -v ruff ... ; gh auth status` probe took a "SANDBOX
+        # VIOLATION ... flag this in your final message" for a health.log
+        # append. The whole telemetry subtree is excluded from attribution;
+        # real state (tickets/, sprints/, chat/, roster.json, gates.json,
+        # state/) stays covered — a rogue concurrent write there is still
+        # flagged (the backstop does not go blind).
+        mutated = [m for m in mutated
+                   if not m.replace(os.sep, "/").startswith("logs/")]
         if mutated:
             out["company_mutated"] = mutated
             if SANCTIONED_SCRIPT_RE.search(cmd_line):
