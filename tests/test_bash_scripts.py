@@ -637,6 +637,75 @@ class TestGitWorktreeCreate:
         )
 
 
+class TestPrSideEffectsLocalMerge:
+    """Field run 2026-12-14 (hive-test): on a project with no git remote,
+    gh-pr-merge exited 'no-remote' and tickets reached done with their code
+    never landing on main — every later ticket then branched from the empty
+    initial commit. With no origin configured, hive_pr_side_effects merge
+    must fall back to a local --no-ff merge of feature/<TID>."""
+
+    def _repo(self, tmp_path):
+        import shutil
+        proj = tmp_path / "proj"
+        proj.mkdir()
+
+        def g(*a):
+            return subprocess.run(["git", "-C", str(proj), *a],
+                                  capture_output=True, text=True, timeout=15)
+
+        g("init", "-q")
+        g("config", "user.email", "t@t")
+        g("config", "user.name", "t")
+        (proj / "a.txt").write_text("a\n")
+        g("add", ".")
+        g("commit", "-qm", "init")
+        g("branch", "-M", "main")
+        g("checkout", "-qb", "feature/IT-9999")
+        (proj / "b.txt").write_text("b\n")
+        g("add", ".")
+        g("commit", "-qm", "IT-9999 work")
+        g("checkout", "-q", "main")
+        company = tmp_path / ".company"
+        (company / "logs").mkdir(parents=True)
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        shutil.copy(f"{SCRIPTS_DIR}/pr-side-effects.sh", str(tools))
+        comment_log = tmp_path / "comments.log"
+        stub = tools / "ticket-comment.sh"
+        stub.write_text('#!/bin/sh\nshift 3\necho "$1" >> "%s"\n' % comment_log)
+        stub.chmod(0o755)
+        return proj, company, tools, comment_log
+
+    def _run(self, company, tools, proj, tid="IT-9999"):
+        return subprocess.run(
+            ["bash", "-c",
+             f'source "{tools}/pr-side-effects.sh"; '
+             f'hive_pr_side_effects merge it {tid} "" "" test "{proj}"'],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, "COMPANY_DIR": str(company)})
+
+    def _main_files(self, proj):
+        ls = subprocess.run(["git", "-C", str(proj), "ls-tree", "--name-only", "main"],
+                            capture_output=True, text=True, timeout=10)
+        return ls.stdout
+
+    def test_no_remote_merges_into_main(self, tmp_path):
+        proj, company, tools, comment_log = self._repo(tmp_path)
+        r = self._run(company, tools, proj)
+        assert r.returncode == 0, r.stderr
+        assert "b.txt" in self._main_files(proj), \
+            f"feature work not merged into main: {r.stdout!r} {r.stderr!r}"
+        assert comment_log.exists() and "Local merge" in comment_log.read_text()
+
+    def test_missing_branch_skips_quietly(self, tmp_path):
+        proj, company, tools, _ = self._repo(tmp_path)
+        r = self._run(company, tools, proj, tid="IT-8888")
+        assert r.returncode == 0, r.stderr
+        assert "b.txt" not in self._main_files(proj)
+        log = company / "logs" / "local-merge.log"
+        assert log.exists() and "skipped" in log.read_text()
+
+
 class TestSecurityAuditScript:
     """security-audit.sh: audit command + install hint detection (gate 6).
 

@@ -47,6 +47,41 @@ hive_pr_side_effects() {
       fi
       ;;
     merge)
+      # No-remote projects merge locally. The gh API path is meaningless
+      # without an origin, and field run 2026-12-14 (hive-test) showed the
+      # consequence: tickets reached done with their code still unmerged on
+      # feature/<TID> (main sat at the initial commit) while every later
+      # ticket branched from the empty tree. With no origin configured,
+      # merge the branch into PROJ_ROOT's checked-out branch (main) with
+      # --no-ff; a conflict rolls back through the same state-layer path
+      # the gh conflict uses.
+      if ! git -C "$PROJ_ROOT" remote get-url origin >/dev/null 2>&1; then
+        if ! git -C "$PROJ_ROOT" rev-parse --verify "feature/$TICKET_ID" >/dev/null 2>&1; then
+          echo "[$(date -u +%FT%TZ)] $TICKET_ID: no branch feature/$TICKET_ID; local merge skipped (no remote)" \
+            >> "$PR_LOG_DIR/local-merge.log" 2>&1
+          return 0
+        fi
+        local LMERGE_RC=0 LMERGE_OUT
+        LMERGE_OUT=$(git -C "$PROJ_ROOT" merge --no-ff "feature/$TICKET_ID" \
+          -m "Merge feature/$TICKET_ID ($TICKET_ID)" 2>&1) || LMERGE_RC=$?
+        echo "[$(date -u +%FT%TZ)] $TICKET_ID local merge rc=$LMERGE_RC: $(printf '%s' "$LMERGE_OUT" | tr '\n' ' ' | head -c 500)" \
+          >> "$PR_LOG_DIR/local-merge.log"
+        if [ "$LMERGE_RC" = "0" ]; then
+          bash "$SCRIPT_DIR/ticket-comment.sh" "$DEPT" "$TICKET_ID" "ticket-move" \
+            "✅ Local merge on done — feature/${TICKET_ID} → main (no remote configured)." \
+            2>/dev/null || true
+        elif printf '%s' "$LMERGE_OUT" | grep -q 'CONFLICT'; then
+          echo "[ticket-move] local merge conflict for $TICKET_ID; rolling back to in-progress." >&2
+          hs ticket-rollback-conflict --dept "$DEPT" --ticket "$TICKET_ID" >/dev/null || true
+          echo "Rolled back $TICKET_ID: done -> in-progress (local merge conflict)"
+        else
+          echo "[ticket-move] local merge failed for $TICKET_ID rc=$LMERGE_RC" >&2
+          bash "$SCRIPT_DIR/ticket-comment.sh" "$DEPT" "$TICKET_ID" "ticket-move" \
+            "⚠️ Local merge FAILED on done (no remote configured; rc=$LMERGE_RC): $(printf '%s' "$LMERGE_OUT" | head -3 | tr '\n' ' ')" \
+            2>/dev/null || true
+        fi
+        return 0
+      fi
       if [ ! -x "$SCRIPT_DIR/gh-pr-merge.sh" ]; then
         return 0
       fi
