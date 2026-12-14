@@ -116,6 +116,15 @@ BLOCKED_COMMANDS = {
     "truncate", "sed", "perl", "awk",
 }
 
+# rm-family commands: allowed ONLY when every path argument sits strictly
+# under /tmp/ (scratch space). Field run 2026-12-14 (hive-test): an IC
+# tester that copied the repo to /tmp to verify CI behaviour finished its
+# ticket's work — commit included — and was still failed (exit 1, sandbox
+# violation) because of `rm -rf /tmp/it0002-check`. Scratch cleanup in
+# /tmp is not a safety event. /tmp itself, any non-/tmp target, and any
+# other blocked command in the same chain are still refused.
+RM_FAMILY_COMMANDS = {"rm", "unlink", "rmdir"}
+
 # Patterns that indicate dangerous operations
 BLOCKED_PATTERNS = [
     r"\brm\b.*-rf\b",          # rm -rf (even without -f is risky)
@@ -254,6 +263,25 @@ def _install_lib_dir() -> str | None:
     return lib if os.path.isdir(lib) else None
 
 
+def _segment_is_rm_tmp(segment: str, cwd: str | None) -> bool:
+    """True when every non-flag token of an rm-family segment is a path
+    strictly under /tmp/ (absolute), or relative with the cwd itself
+    under /tmp. `/tmp` itself does NOT qualify."""
+    toks = segment.split()
+    paths = [t for t in toks[1:] if not t.startswith("-")]
+    if not paths:
+        return False
+    base = os.path.realpath(cwd) if cwd else ""
+    for p in paths:
+        if p.startswith("/tmp/"):
+            continue
+        if (not p.startswith("/") and base
+                and (base == "/tmp" or base.startswith("/tmp/"))):
+            continue
+        return False
+    return True
+
+
 def is_safe_command(cmd_line: str, cwd: str | None = None) -> tuple[bool, str]:
     """Check if a shell command is safe to execute.
 
@@ -269,11 +297,32 @@ def is_safe_command(cmd_line: str, cwd: str | None = None) -> tuple[bool, str]:
 
     base_cmd = Path(parts[0]).name
 
+    # /tmp-scoped rm allowance (see RM_FAMILY_COMMANDS): permitted only
+    # when EVERY segment of the command is an rm-family op whose paths are
+    # all strictly under /tmp/. Compound chains keep their other guards —
+    # a blocked command or dangerous pattern anywhere in the line still
+    # refuses the whole thing.
+    segments = [s.strip() for s in re.split(r"&&|\|\||[;|]", cmd_line) if s.strip()]
+    rm_tmp_ok = bool(segments) and any(
+        Path(s.split()[0]).name in RM_FAMILY_COMMANDS for s in segments)
+    if rm_tmp_ok:
+        for s in segments:
+            c = Path(s.split()[0]).name
+            if c in BLOCKED_COMMANDS and c not in RM_FAMILY_COMMANDS:
+                rm_tmp_ok = False
+                break
+            if c in RM_FAMILY_COMMANDS and not _segment_is_rm_tmp(s, cwd):
+                rm_tmp_ok = False
+                break
+
     if base_cmd in BLOCKED_COMMANDS:
-        return False, f"command '{base_cmd}' is blocked for safety"
+        if not (rm_tmp_ok and base_cmd in RM_FAMILY_COMMANDS):
+            return False, f"command '{base_cmd}' is blocked for safety"
 
     # Check for dangerous patterns
     for pattern in BLOCKED_PATTERNS:
+        if rm_tmp_ok and pattern.startswith(r"\brm\b"):
+            continue  # the rm segments are /tmp-scoped scratch, checked above
         if re.search(pattern, cmd_line):
             return False, f"command matches dangerous pattern: {pattern}"
 

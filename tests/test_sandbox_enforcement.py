@@ -144,9 +144,61 @@ class TestSandboxPolicyBlocksEvasions:
 
 
 # ---------------------------------------------------------------------------
-# 2. Backstop: post-execution snapshot of .company
+# 1b. rm-family allowance: /tmp scratch only
 # ---------------------------------------------------------------------------
 
+class TestRmTmpAllowance:
+    """Field run 2026-12-14 (hive-test): the IT-0002 tester copied the repo
+    to /tmp to verify CI behaviour, cleaned up with `rm -rf /tmp/it0002-check`,
+    and finished its ticket — but the rm burned turns as a blocked command.
+    rm-family commands are allowed ONLY when every path in the (possibly
+    compound) command sits strictly under /tmp/; everything else keeps the
+    full block."""
+
+    def test_rm_tmp_allowed(self, company):
+        ok, reason = H.is_safe_command(
+            "rm -rf /tmp/it0002-check", cwd=str(Path(company).parent))
+        assert ok, reason
+
+    def test_compound_rm_tmp_chain_allowed(self, company):
+        ok, reason = H.is_safe_command(
+            "rm -rf /tmp/it0002-check && mkdir -p /tmp/it0002-check/tests",
+            cwd=str(Path(company).parent))
+        assert ok, reason
+
+    @pytest.mark.parametrize("cmd", [
+        "rm -rf /",
+        "rm -rf /tmp",
+        "rm -rf /etc/foo",
+        "rm -rf /tmp/a /etc/b",
+        "rm -rf ~",
+        "rm file.txt",
+        "mv /tmp/a /etc/b",
+        "rm -rf /tmp/a && sudo rm -rf /tmp/b",
+        "rm -rf /tmp/a; chmod 777 /x",
+        "rm -rf /tmp/a && mv x /etc/y",
+    ])
+    def test_outside_tmp_or_extra_blocked_still_refused(self, company, cmd):
+        ok, reason = H.is_safe_command(cmd, cwd="/nonexistent-cwd-outside-tmp")
+        assert not ok, f"policy allowed: {cmd!r}"
+        assert reason
+
+    def test_relative_path_scoped_to_cwd(self, company):
+        scratch = "/tmp/hive-rm-cwd-test"
+        os.makedirs(scratch, exist_ok=True)
+        try:
+            ok, reason = H.is_safe_command("rm -rf sub-check", cwd=scratch)
+            assert ok, reason
+            ok2, _ = H.is_safe_command(
+                "rm -rf sub-check", cwd="/nonexistent-cwd-outside-tmp")
+            assert not ok2
+        finally:
+            os.rmdir(scratch)
+
+
+# ---------------------------------------------------------------------------
+# 2. Backstop: post-execution snapshot of .company
+# ---------------------------------------------------------------------------
 class TestSnapshotBackstop:
     def test_policy_passing_command_that_mutates_company_is_flagged(self, company, tmp_path):
         """`python3 writer.py` passes the policy (no -c, no .company mention)
