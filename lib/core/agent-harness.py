@@ -37,8 +37,14 @@ Environment variables:
   HIVE_PROVIDER           explicit provider name (openai, anthropic, groq,
                           openrouter, ollama, google, unsloth)
   HIVE_LLM_CONNECT_TIMEOUT TCP connect timeout in seconds (default 10)
-  HIVE_LLM_READ_TIMEOUT    per-attempt read/generation timeout in seconds
-                           (default 120)
+  HIVE_LLM_READ_TIMEOUT    inter-token SILENCE budget in seconds (default
+                           120). The openai-style path streams (SSE), so
+                           this is the longest allowed gap between chunks
+                           — never the total reply time. A healthy but
+                           slow endpoint (30-40 t/s, long generations)
+                           must not be killed mid-reply.
+  HIVE_LLM_STREAM          "0" disables SSE streaming (legacy non-
+                           streaming POST; openai style only)
   HIVE_MODEL              model name (optional; [llm].model if unset)
   HIVE_API_BASE           base URL (optional; provider default if unset)
   HIVE_API_KEY            API key (optional; [llm].api_key or per-provider
@@ -651,6 +657,101 @@ def _log_llm_usage(company_dir: str | None, caller: str, mode: str,
         pass
 
 
+class _StreamHTTPError(Exception):
+    """M1: non-2xx status from a streaming attempt, carrying enough for
+    the caller's retry ladder (status, body, headers) to apply the same
+    rate-limit / server-error / client-error policy as the legacy path."""
+
+    def __init__(self, status: int, text: str, headers: dict):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.text = text
+        self.headers = headers
+
+
+def _openai_stream_attempt(client, url: str, payload: dict,
+                           headers: dict, model: str) -> dict:
+    """M1 (2026-12-14 field report): one STREAMING (SSE) attempt against
+    an OpenAI-compatible endpoint.
+
+    The non-streaming POST this replaces could not tell "still generating"
+    from "hung": a server sends no bytes until the FULL reply exists, so
+    the read timeout was really a cap on TOTAL generation time — any reply
+    slower than the budget (~4k tokens at 30-40 t/s vs the 120s default)
+    was killed mid-generation and retried from scratch, three times, and
+    the outage breaker then halted a perfectly healthy company overnight.
+    With SSE the read timeout measures the gap BETWEEN chunks: the request
+    only dies on SILENCE for the budget, never while tokens flow.
+
+    Returns the standardized {ok, content, model, usage} dict — the SSE
+    deltas are re-assembled into a synthetic non-streaming body and run
+    through the same parse_response_body normalizer, so every downstream
+    consumer (usage log, cost tracking, G1 verdict) sees the identical
+    shape. Raises _StreamHTTPError on non-2xx; httpx timeout/transport
+    exceptions propagate — the caller's retry ladder owns them.
+    """
+    content_parts: list[str] = []
+    usage: dict = {}
+    resp_model = model
+
+    def _consume(lines):
+        nonlocal usage, resp_model
+        for raw in lines:
+            line = (raw or "").strip()
+            if not line.startswith("data:"):
+                continue  # SSE comments/keepalives, event:/id:/retry: fields
+            data = line[len("data:"):].strip()
+            if not data or data == "[DONE]":
+                continue
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue  # keepalive junk mid-stream is never fatal
+            if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                usage = chunk["usage"]
+            if chunk.get("model"):
+                resp_model = chunk["model"]
+            for choice in chunk.get("choices") or []:
+                delta = (choice or {}).get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    content_parts.append(piece)
+
+    with client.stream("POST", url, json=payload, headers=headers) as resp:
+        if resp.status_code not in (200, 201):
+            body = resp.read().decode("utf-8", "replace")
+            raise _StreamHTTPError(resp.status_code, body, dict(resp.headers))
+        ctype = resp.headers.get("content-type", "")
+        if "text/event-stream" in ctype:
+            _consume(resp.iter_lines())
+        else:
+            # The server ignored stream:true and answered with a plain body
+            # (compat server, buffering proxy, or a test stub). Parse it the
+            # legacy way — streaming is an optimization, never a hard
+            # requirement on the peer. A body that is secretly SSE under a
+            # mislabelled content-type still goes through the line parser.
+            body = resp.read().decode("utf-8", "replace")
+            if body.lstrip().startswith("data:"):
+                _consume(body.splitlines())
+            else:
+                try:
+                    data = json.loads(body)
+                except json.JSONDecodeError:
+                    return {"ok": False,
+                            "error": (f"Invalid response "
+                                      f"(content-type={ctype or 'unknown'}): "
+                                      f"{body[:200]}")}
+                return llm_providers.parse_response_body("openai", data)
+
+    synthetic = {
+        "choices": [{"message": {"role": "assistant",
+                                 "content": "".join(content_parts)}}],
+        "model": resp_model,
+        "usage": usage,
+    }
+    return llm_providers.parse_response_body("openai", synthetic)
+
+
 def call_llm_api(
     messages: list[dict],
     api_base: str | None = None,
@@ -742,10 +843,24 @@ def call_llm_api(
         _connect_to, _read_to = 10.0, 120.0
     _timeout = _httpx.Timeout(_read_to, connect=_connect_to)
 
+    # M1: stream the openai-style path so HIVE_LLM_READ_TIMEOUT becomes an
+    # inter-token SILENCE budget instead of a total-generation-time cap
+    # (see _openai_stream_attempt). anthropic/gemini styles keep the legacy
+    # non-streaming call; HIVE_LLM_STREAM=0 is the escape hatch for a peer
+    # that mishandles SSE.
+    stream_enabled = (style == "openai"
+                      and os.environ.get("HIVE_LLM_STREAM", "1") != "0")
+    if stream_enabled:
+        payload["stream"] = True
+        payload.setdefault("stream_options", {"include_usage": True})
+
     last_error = None
     for attempt in range(retries):
         try:
             with _httpx.Client(timeout=_timeout) as client:
+                if stream_enabled:
+                    return _openai_stream_attempt(client, url, payload,
+                                                  headers, mdl)
                 resp = client.post(url, json=payload, headers=headers)
 
                 if resp.status_code == 429:  # Rate limit
@@ -764,8 +879,30 @@ def call_llm_api(
 
                 return parse_response(resp, api_style=style, api_base=base)
 
-        except _httpx.TimeoutException:
-            last_error = _err(0, "request timed out")
+        except _StreamHTTPError as e:
+            if e.status == 429:  # Rate limit — same policy as the legacy path
+                retry_after = int(e.headers.get("Retry-After", 2 ** attempt))
+                import time as _time
+                _time.sleep(retry_after)
+                last_error = _err(429, e.text, " (rate limited)")
+                continue
+            last_error = _err(e.status, e.text)
+            if e.status >= 500:
+                if attempt < retries - 1:
+                    import time as _time
+                    _time.sleep(2 ** attempt)
+                continue
+            break  # Client error — don't retry
+
+        except _httpx.TimeoutException as e:
+            # M1: in streaming mode this is the inter-token gap — the
+            # endpoint went silent for the whole budget mid-reply. In
+            # legacy mode it still means "no response within budget".
+            if isinstance(e, _httpx.ConnectTimeout):
+                last_error = _err(0, "connect timed out")
+            else:
+                last_error = _err(0, f"server silent for {_read_to:g}s — "
+                                     "no data on the wire (stall)")
             if attempt < retries - 1:
                 import time as _time
                 _time.sleep(2 ** attempt)  # backoff: a black-holing endpoint won't heal instantly
@@ -775,6 +912,14 @@ def call_llm_api(
             if attempt < retries - 1:
                 import time as _time
                 _time.sleep(2 ** attempt)  # Exponential backoff
+            continue
+        except _httpx.TransportError as e:
+            # M1: connection broke mid-stream (peer reset, truncated
+            # body) — transient at this layer; retry with backoff.
+            last_error = _err(0, f"connection broke: {type(e).__name__}: {e}")
+            if attempt < retries - 1:
+                import time as _time
+                _time.sleep(2 ** attempt)
             continue
         except Exception as e:
             last_error = _err(0, f"{type(e).__name__}: {e}")
