@@ -4603,8 +4603,16 @@ class TestSpawnElapsedK3:
             encoding="utf-8")
 
     def test_spawn_record_stamps_started_ts(self):
-        assert '"started_ts": $(date +%s),' in self._read(
-            "lib/core/agent-spawn.sh")
+        """K4b (field run 2026-12-14): the clock is captured ONCE into
+        STARTED_TS/STARTED_AT and the record stamps both from those
+        variables — two separate date calls could straddle a second
+        boundary and make started_at/started_ts disagree by a tick.
+        The K3 contract is unchanged: the record must carry the epoch
+        so handlers.js never falls back to 0."""
+        src = self._read("lib/core/agent-spawn.sh")
+        assert '"started_ts": $STARTED_TS,' in src
+        assert 'STARTED_TS="$(date +%s)"' in src
+        assert '"started_at": "$STARTED_AT",' in src
 
     def test_handler_derives_missing_started_ts(self):
         src = self._read("lib/dashboard/api/handlers.js")
