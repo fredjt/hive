@@ -706,6 +706,102 @@ class TestPrSideEffectsLocalMerge:
         assert log.exists() and "skipped" in log.read_text()
 
 
+class TestWorktreeMergerQuietVisibility:
+    """The company-start daemon wrapper runs worktree-merger.sh --quiet
+    every 60s; --quiet must not swallow failures a human needs to see.
+
+    Field run 2026-12-14 (hive-test): a done ticket's local merge was
+    aborting every cycle on an untracked-file collision ("untracked
+    working tree files would be overwritten by merge") — and under
+    --quiet even the FAILED lines were log()-suppressed, so the backstop
+    retried forever leaving no trace while the work sat unmerged on main
+    for hours. Failure/skip lines AND the summary now survive --quiet,
+    carrying the reason; successful runs stay silent."""
+
+    MERGER = f"{SCRIPTS_DIR}/worktree-merger.sh"
+
+    def _repo(self, tmp_path, collide):
+        proj = tmp_path / "proj"
+        proj.mkdir()
+
+        def g(*a):
+            return subprocess.run(["git", "-C", str(proj), *a],
+                                  capture_output=True, text=True, timeout=15)
+
+        g("init", "-q")
+        g("config", "user.email", "t@t")
+        g("config", "user.name", "t")
+        (proj / "a.txt").write_text("a\n")
+        g("add", ".")
+        g("commit", "-qm", "init")
+        g("branch", "-M", "main")
+        g("checkout", "-qb", "feature/IT-9999")
+        (proj / "b.txt").write_text("branch work\n")
+        g("add", ".")
+        g("commit", "-qm", "IT-9999 work")
+        g("checkout", "-q", "main")
+        # The merger only acts on tickets with a live worktree.
+        g("worktree", "add", str(proj / ".worktrees" / "IT-9999"),
+          "feature/IT-9999")
+        if collide:
+            # Untracked root file the branch also adds — git refuses the
+            # merge ("untracked working tree files would be overwritten").
+            (proj / "b.txt").write_text("untracked collision\n")
+        # Done ticket under .company (the merger derives COMPANY_DIR from
+        # the project root).
+        done = proj / ".company" / "departments" / "it" / "tickets" / "done"
+        done.mkdir(parents=True)
+        (done / "IT-9999.json").write_text("{}\n")
+        return proj
+
+    def _run(self, proj, *extra):
+        return subprocess.run(
+            ["bash", os.path.abspath(self.MERGER), str(proj), *extra],
+            capture_output=True, text=True, timeout=60, cwd=str(proj))
+
+    def _main_files(self, proj):
+        ls = subprocess.run(
+            ["git", "-C", str(proj), "ls-tree", "--name-only", "main"],
+            capture_output=True, text=True, timeout=10)
+        return ls.stdout
+
+    def test_collision_failure_survives_quiet_with_reason(self, tmp_path):
+        proj = self._repo(tmp_path, collide=True)
+        r = self._run(proj, "--quiet")
+        assert r.returncode == 0, r.stderr
+        assert "FAILED" in r.stderr and "IT-9999" in r.stderr, r.stderr
+        assert "untracked" in r.stderr.lower(), \
+            f"the reason must ride on the FAILED line: {r.stderr!r}"
+        assert "failed=1" in r.stderr, r.stderr
+        # The merge did NOT complete — main still lacks the branch file.
+        assert "b.txt" not in self._main_files(proj)
+
+    def test_clean_merge_stays_silent_under_quiet(self, tmp_path):
+        proj = self._repo(tmp_path, collide=False)
+        r = self._run(proj, "--quiet")
+        assert r.returncode == 0, r.stderr
+        assert r.stderr == "", \
+            f"success must stay silent under --quiet: {r.stderr!r}"
+        assert "b.txt" in self._main_files(proj)
+        content = subprocess.run(
+            ["git", "-C", str(proj), "show", "main:b.txt"],
+            capture_output=True, text=True, timeout=10)
+        assert content.stdout == "branch work\n"
+
+    def test_duplicate_status_skip_survives_quiet(self, tmp_path):
+        proj = self._repo(tmp_path, collide=False)
+        # Same ticket ALSO in in-progress/ -> corrupted state: cleanup
+        # skips, but the skip must be visible even under --quiet.
+        ip = proj / ".company" / "departments" / "it" / "tickets" / "in-progress"
+        ip.mkdir(parents=True)
+        (ip / "IT-9999.json").write_text("{}\n")
+        r = self._run(proj, "--quiet")
+        assert r.returncode == 0, r.stderr
+        assert "SKIP" in r.stderr and "IT-9999" in r.stderr, r.stderr
+        assert "skipped=1" in r.stderr, r.stderr
+        assert "b.txt" not in self._main_files(proj)
+
+
 class TestSecurityAuditScript:
     """security-audit.sh: audit command + install hint detection (gate 6).
 

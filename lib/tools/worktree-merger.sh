@@ -47,6 +47,13 @@ SKILL_DIR="${HIVE_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 git -C "$PROJECT_ROOT" rev-parse --git-dir >/dev/null 2>&1 || exit 0
 
 log() { [ "$QUIET" = false ] && echo "$@" >&2; return 0; }
+# logfail ALWAYS emits. Failure lines that need human eyes must not be
+# swallowed by --quiet: the company-start daemon wrapper runs this script
+# --quiet every 60s, and a stuck merge retrying forever with no trace is
+# undiagnosable — the 2026-12-14 hive-test field run lost hours to exactly
+# this invisibility (an untracked-file collision aborting the local merge
+# every cycle, logged nowhere under --quiet).
+logfail() { echo "$@" >&2; return 0; }
 
 . "$SCRIPT_DIR/gh-helpers.sh"
 HAS_REMOTE=0
@@ -116,6 +123,7 @@ WT_KEPT=0
 LOCAL_MERGED=0
 FAILED=0
 
+SKIPPED=0
 WT_PATH=""; BRANCH=""
 flush_entry() {
   [ -z "$BRANCH" ] && return 0
@@ -139,7 +147,8 @@ flush_entry() {
     # copy is probably stale). Removing the worktree under those
     # circumstances repeatedly destroys IC work mid-spawn.
     if [ -n "${NON_DONE_TICKETS[$TID]:-}" ]; then
-      log "SKIP $TID worktree cleanup — ticket exists in BOTH done/ and another status; resolve the duplicate first"
+      logfail "SKIP $TID worktree cleanup — ticket exists in BOTH done/ and another status; resolve the duplicate first"
+      SKIPPED=$((SKIPPED + 1))
       WT_KEPT=$((WT_KEPT + 1))
       return 0
     fi
@@ -159,10 +168,21 @@ flush_entry() {
         log "[dry-run] Would local-merge $TID"
       else
         log "Local-merging $TID (no GitHub remote)"
-        if bash "$SCRIPT_DIR/git-worktree.sh" merge "$TID" "$PROJECT_ROOT" >/dev/null 2>&1; then
+        # Capture the merge output: on failure the reason (e.g. "untracked
+        # working tree files would be overwritten by merge") rides on the
+        # FAILED line, so a stuck backstop is diagnosable from its log.
+        if merge_out=$(bash "$SCRIPT_DIR/git-worktree.sh" merge "$TID" "$PROJECT_ROOT" 2>&1); then
           LOCAL_MERGED=$((LOCAL_MERGED + 1))
         else
-          log "  FAILED: $TID (manual review needed)"
+          # Actionable lines first (the reason usually rides on git's
+          # error/fatal/untracked/abort line, which tail would drop),
+          # generic last-nonblank-lines as fallback.
+          _reason=$(printf '%s\n' "$merge_out" \
+            | grep -iE "error|fatal|untracked|abort|conflict" \
+            | head -2 | tr '\n' ' ')
+          [ -n "$_reason" ] || _reason=$(printf '%s\n' "$merge_out" \
+            | grep -vE '^[[:space:]]*$' | tail -2 | tr '\n' ' ')
+          logfail "  FAILED: $TID (manual review needed): ${_reason:-<no output from git-worktree.sh merge>}"
           FAILED=$((FAILED + 1))
         fi
       fi
@@ -186,7 +206,10 @@ while IFS= read -r line; do
 done < <(git -C "$PROJECT_ROOT" worktree list --porcelain 2>/dev/null)
 flush_entry
 
-if [ "$QUIET" = false ] && \
-   [ "$((PR_OPENED + WT_REMOVED + LOCAL_MERGED + FAILED))" -gt 0 ]; then
-  echo "worktree-merger: PRs opened=$PR_OPENED, worktrees removed=$WT_REMOVED, local-merged=$LOCAL_MERGED, failed=$FAILED, kept=$WT_KEPT" >&2
+# Failures and skips surface EVEN under --quiet (the daemon wrapper's
+# mode); successful runs stay silent. See logfail() above.
+if [ "$FAILED" -gt 0 ] || [ "$SKIPPED" -gt 0 ] || \
+   { [ "$QUIET" = false ] && \
+     [ "$((PR_OPENED + WT_REMOVED + LOCAL_MERGED))" -gt 0 ]; }; then
+  echo "worktree-merger: PRs opened=$PR_OPENED, worktrees removed=$WT_REMOVED, local-merged=$LOCAL_MERGED, failed=$FAILED, skipped=$SKIPPED, kept=$WT_KEPT" >&2
 fi
