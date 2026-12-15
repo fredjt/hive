@@ -18,9 +18,10 @@
 # pytest is capped below 9.2: 9.2.0 broke xdist's loadgroup
 # distribution (upstream pytest-dev/pytest#15303 — xdist_group-marked
 # tests scatter across workers, silently; the xdist fix,
-# pytest-dev/pytest-xdist#1402, is unmerged/untagged). The suite's
-# ordered e2e classes (the xdist worker contract) flake on exactly
-# that. CI carries the same cap. Revisit when a fixed xdist ships.
+# pytest-dev/pytest-xdist#1402, shipped in pytest-xdist 3.9.0,
+# 2026-12-11). The suite's ordered e2e classes (the xdist worker
+# contract) flake on exactly that. CI carries the same cap.
+# Revisit once pytest 9.2 + xdist>=3.9 are verified green together.
 ruff>=0.5
 pytest>=8.0,<9.2
 pytest-xdist>=3.6

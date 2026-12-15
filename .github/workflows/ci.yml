@@ -112,10 +112,11 @@ jobs:
           # 9.2.0 broke xdist's loadgroup distribution (upstream
           # pytest-dev/pytest#15303 — tests marked xdist_group scatter
           # across workers, silently; the xdist fix, pytest-dev/pytest-
-          # xdist#1402, is unmerged/untagged). The ordered e2e classes
-          # would flake on exactly that (the 0.19 CI row 43166999826
-          # drew it: TestTicketHumanFace + the pin probe failed). Revisit
-          # the cap when a fixed xdist release ships.
+          # xdist#1402, shipped in pytest-xdist 3.9.0, 2026-12-11). The
+          # ordered e2e classes would flake on exactly that (the 0.19 CI
+          # row 43166999826 drew it: TestTicketHumanFace + the pin probe
+          # failed). Revisit the cap once pytest 9.2 + xdist>=3.9 are
+          # verified green together — until then the cap stands.
           pip install "pytest<9.2" anyio pytest-xdist
           # Verify installation
           python -c "import mcp; import fastapi; import httpx; print('All dependencies installed successfully')"
