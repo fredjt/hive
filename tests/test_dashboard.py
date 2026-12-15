@@ -1735,6 +1735,32 @@ process.stdout.write(JSON.stringify(cases.map(renderMarkdown)));
         assert out.count("<li>") == 2, out[:400]
         assert "<blockquote" in out, out[:400]
 
+    def test_dangerous_link_scheme_renders_as_text(self, tmp_path):
+        """Link text is escaped, but the URL is a navigation target:
+        javascript:/vbscript:/data:/file: schemes must not become
+        clickable hrefs (agent-authored content is a prompt-injection
+        path). They render as plain text instead."""
+        for url in ("javascript:alert(1)",
+                    "DaTa:text/html,x",
+                    "vbscript:msgbox",
+                    "file:///etc/passwd",
+                    "  javascript:alert(2)"):
+            out = self._render(tmp_path, ["[click](" + url + ")"])[0]
+            assert "<a href" not in out, (url, out[:300])
+            assert "click" in out, (url, out[:300])
+
+    def test_safe_link_schemes_render_anchor(self, tmp_path):
+        """http(s), mailto, and relative URLs keep rendering as links."""
+        out = self._render(tmp_path, ["[site](https://x.dev/a?b=1) "
+                                      "[m](mailto:a@b.dev) "
+                                      "[rel](/docs/x)"])[0]
+        assert out.count("<a href") == 3, out[:300]
+        assert "https://x.dev" in out and "mailto:a@b.dev" in out, out[:300]
+
+    def test_strikethrough_renders_del(self, tmp_path):
+        out = self._render(tmp_path, ["old ~~new~~ idea"])[0]
+        assert "<del>new</del>" in out, out[:300]
+
 
 class TestStreamRenderPaintGateStatic:
     """F6 (overnight run 2026-12-12): static guard — both activity-stream
