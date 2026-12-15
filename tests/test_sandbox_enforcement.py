@@ -24,8 +24,10 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -194,6 +196,58 @@ class TestRmTmpAllowance:
             assert not ok2
         finally:
             os.rmdir(scratch)
+
+    def test_rm_inside_company_dir_disqualified(self, company, monkeypatch):
+        """CI runs with TMPDIR=/tmp, so pytest tmp dirs — and any company
+        fixture built on tmp_path — live under /tmp. The allowance must
+        NOT make .company rm-able there: scratch, yes; live state, never.
+        This is the CI-red TestSnapshotBackstop::test_deletion_is_flagged
+        of runs #376–#378 (2026-12-14), made deterministic on any box —
+        the scratch dir is created under the literal /tmp regardless of
+        TMPDIR, so the company-inside-/tmp condition is exercised even
+        where pytest's own tmp lives elsewhere."""
+        try:
+            scratch = tempfile.mkdtemp(prefix="hive-rm-company-", dir="/tmp")
+        except OSError:
+            pytest.skip("/tmp not writable")
+        try:
+            cd = os.path.join(scratch, ".company")
+            os.makedirs(os.path.join(cd, "tickets"))
+            with open(os.path.join(cd, "roster.json"), "w") as f:
+                f.write("{}\n")
+            monkeypatch.setenv("COMPANY_DIR", cd)
+            ok, reason = H.is_safe_command(f"rm -rf {cd}")
+            assert not ok, "rm of a .company dir under /tmp must stay blocked"
+            assert reason
+            ok, reason = H.is_safe_command(
+                f"rm {os.path.join(cd, 'roster.json')}")
+            assert not ok, "rm of a .company file under /tmp must stay blocked"
+            assert reason
+            ok, reason = H.is_safe_command("rm -rf .company", cwd=scratch)
+            assert not ok, (
+                "relative rm into a .company dir under /tmp must stay blocked")
+            assert reason
+            # The exclusion is company-specific: a sibling scratch dir
+            # under /tmp still qualifies — the allowance survives.
+            os.makedirs(os.path.join(scratch, "scratch-copy"), exist_ok=True)
+            ok, reason = H.is_safe_command(f"rm -rf {scratch}/scratch-copy")
+            assert ok, reason
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def test_dotdot_and_bare_tmp_root_disqualified(self):
+        """realpath hardening: `/tmp`-rooted `..` escapes and the bare
+        `/tmp/` root do not qualify — the old lexical prefix check did
+        (`rm -rf /tmp/` and cwd-relative `..` both passed on a prefix
+        match). Nothing is executed here; is_safe_command never runs the
+        command, so the non-existent targets are inert."""
+        ok, reason = H.is_safe_command(
+            "rm -rf ../hive-dotdot-escape-target", cwd="/tmp")
+        assert not ok, "rm .. from /tmp resolves to / — must stay blocked"
+        assert reason
+        ok, reason = H.is_safe_command("rm -rf /tmp/")
+        assert not ok, "rm -rf /tmp/ (trailing slash) must stay blocked"
+        assert reason
 
 
 # ---------------------------------------------------------------------------

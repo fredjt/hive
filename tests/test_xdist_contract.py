@@ -308,6 +308,14 @@ class TestScratchSnowballGuard:
         # be space-free — pytest's tmp_path is not on hosts whose TMPDIR
         # sits under a path with spaces. Cleaned up in fixture teardown.
         ("test_install_protection.py", 'mkdtemp(prefix="hive-f2-"'),
+        # rm-/tmp allowance (CI fix 2026-12-14): the company-exclusion
+        # test needs its company dir under the LITERAL /tmp on every
+        # machine — CI's TMPDIR puts pytest tmp under /tmp (the CI-red
+        # case), this box's does not; tmp_path cannot express that, so
+        # the test must create its own. Per-test but self-cleaning
+        # (shutil.rmtree in finally), hive-* prefix (reaper-reclaimable).
+        ("test_sandbox_enforcement.py",
+         'tempfile.mkdtemp(prefix="hive-rm-company-", dir="/tmp")'),
     }
 
     def test_no_new_per_test_mktemp_sites(self):
