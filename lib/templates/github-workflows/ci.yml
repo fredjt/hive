@@ -12,7 +12,7 @@ jobs:
   gates:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0   # need full history for tdd-order check
 
@@ -39,12 +39,12 @@ jobs:
 
       - name: Setup Node
         if: steps.classify.outputs.is_code == 'true' && hashFiles('package.json') != ''
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with: { node-version: '20', cache: 'npm' }
 
       - name: Setup Python
         if: steps.classify.outputs.is_code == 'true' && (hashFiles('pyproject.toml') != '' || hashFiles('requirements.txt') != '')
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with: { python-version: '3.x' }
 
       - name: Install

@@ -952,6 +952,67 @@ class TestCINodeVersion:
                 f"node-check pins EOL Node {major} — bump to the current major"
 
 
+class TestCIActionRuntimes:
+    """Every `uses: actions/...` ref must be a Node-24-era major —
+    the runners' Node 20 deprecation.
+
+    GitHub's runners force-run Node-20-pinned actions on Node 24 and
+    annotate every job with a deprecation warning (the 0.24.x CI runs
+    carried the annotation on all eight jobs). The floor is the
+    LOWEST node24 major per action — a conservative bump, not the
+    newest: newer majors sometimes change behavior you didn't ask
+    for. Both the repo's own workflows AND the shipped templates are
+    covered — template drift would re-plant the annotation in every
+    project `hive init` scaffolds.
+    """
+
+    # Lowest major whose action.yml declares `using: node24` (verified
+    # against each tag's action.yml at the 0.24 bump).
+    FLOORS = {
+        "actions/checkout": 5,      # v4 = node20; v5.0.0 = node24
+        "actions/setup-python": 6,  # v5 = node20; v6.0.0 = node24
+        "actions/setup-node": 5,    # v4 = node20; v5.0.0 = node24
+        "actions/cache": 5,         # v4 = node20; v5.0.0 = node24
+    }
+
+    FILES = [
+        ".github/workflows/ci.yml",
+        ".github/workflows/scheduled.yml",
+        "lib/templates/github-workflows/ci.yml",
+        "lib/templates/github-workflows/release.yml",
+    ]
+
+    def test_all_action_refs_are_node24_majors(self):
+        for rel in self.FILES:
+            path = Path(rel)
+            assert path.exists(), f"{rel} missing"
+            for lineno, line in enumerate(path.read_text().splitlines(), 1):
+                m = re.search(r"uses:\s*(actions/[a-z-]+)@v(\d+)", line)
+                if not m:
+                    continue
+                action, major = m.group(1), int(m.group(2))
+                floor = self.FLOORS.get(action)
+                assert floor is None or major >= floor, \
+                    f"{rel}:{lineno} pins {action}@v{major} — a " \
+                    f"Node-20-era major the runners annotate on every " \
+                    f"job; floor is {action}@v{floor} (lowest node24 " \
+                    f"runtime)."
+
+    def test_every_action_used_has_a_pinned_floor(self):
+        """An action with no FLOORS entry silently skips the runtime
+        check — additions must update FLOORS deliberately."""
+        seen = set()
+        for rel in self.FILES:
+            for m in re.finditer(r"uses:\s*(actions/[a-z-]+)@",
+                                 Path(rel).read_text()):
+                seen.add(m.group(1))
+        unknown = seen - set(self.FLOORS)
+        assert not unknown, \
+            f"workflow(s) use {sorted(unknown)} with no runtime floor " \
+            f"in TestCIActionRuntimes.FLOORS — check its Node runtime " \
+            f"major and add it."
+
+
 class TestCIWheelOnlyContract:
     """T3 (0.16): the lock is wheels-only — the contract lives in every
     push, and the inert toolchain step can never silently reappear.
