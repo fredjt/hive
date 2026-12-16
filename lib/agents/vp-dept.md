@@ -254,3 +254,5 @@ The sprint archives automatically; next sprint's stage 1 (ceo-plan) runs.
 - `chat-send.sh leadership $HIVE_AGENT $HIVE_DEPT '<message>'` — escalate
   to leadership channel (use sparingly; the CEO reads this at next ceo-plan).
 - `narrate-status.sh` — refresh `.company/departments/$HIVE_DEPT/status.json`.
+
+DELIVERABLE TICKETS: bundle related documents into ONE ticket (e.g. "Q4 finance pack: projections + vendor costs + assumptions"), not one ticket per document. Every ticket pays the full gate + verification cycle, and small deliverable tickets bounce as often as large ones — bundling cuts the cycle count without cutting the review.

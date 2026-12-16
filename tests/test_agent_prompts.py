@@ -406,3 +406,21 @@ class TestWorkKindDispatchWording:
             assert gate in content, f"ic-admin.md must name the {gate} gate"
         # The content breaker is named.
         assert "verification-ic-admin" in content
+
+
+class TestVpDeliverableBundling:
+    """2026-12-16: deliverable-heavy VP prompts bundle related docs into ONE
+    ticket — every ticket pays the full gate + verification cycle, and the
+    overnight run showed small deliverable tickets bouncing as often as big
+    ones (5 marketing tickets ~= 1 bundled ticket at ~3x the wall time)."""
+
+    def test_vp_prompts_say_bundle_deliverables(self):
+        # The line lives in the BASE (vp-dept.md) so every fixed-six VP gets
+        # it through composition (the goldens pin the bytes), and dynamic
+        # depts get it verbatim.
+        agents_dir = Path(__file__).resolve().parent.parent / "lib" / "agents"
+        base = (agents_dir / "vp-dept.md").read_text()
+        assert "bundle related documents into ONE ticket" in base
+        for dept, _frag in VP_FRAGMENT_DEPTS.items():
+            composed = hive_agents.compose_dept_vp(dept)
+            assert "bundle related documents into ONE ticket" in composed, dept
