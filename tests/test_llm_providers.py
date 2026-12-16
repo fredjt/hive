@@ -796,3 +796,57 @@ class TestVerificationModel:
             server.server_close()
 
 
+
+
+class TestThinkingKwargs:
+    """2026-12-16: per-role thinking adjuster (HIVE_THINKING)."""
+
+    def test_kwargs_off(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        assert llm_providers.thinking_kwargs("off") == {"enable_thinking": False}
+
+    def test_kwargs_low_is_bounded(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        kw = llm_providers.thinking_kwargs("low")
+        assert kw["enable_thinking"] is True
+        assert kw["thinking_budget"] > 0
+
+    def test_kwargs_high(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        assert llm_providers.thinking_kwargs("high") == {"enable_thinking": True}
+
+    def test_kwargs_none_empty(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        assert llm_providers.thinking_kwargs(None) == {}
+
+    def test_openai_payload_carries_switch(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        p = llm_providers.build_payload(
+            "openai", [{"role": "user", "content": "hi"}], "m", thinking="off")
+        assert p["chat_template_kwargs"] == {"enable_thinking": False}
+
+    def test_openai_payload_omits_when_none(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        p = llm_providers.build_payload(
+            "openai", [{"role": "user", "content": "hi"}], "m")
+        assert "chat_template_kwargs" not in p
+
+    def test_anthropic_payload_ignores_thinking(self):
+        if str(CORE) not in sys.path:
+            sys.path.insert(0, str(CORE))
+        import llm_providers
+        p = llm_providers.build_payload(
+            "anthropic", [{"role": "user", "content": "hi"}], "m", thinking="high")
+        assert "chat_template_kwargs" not in p

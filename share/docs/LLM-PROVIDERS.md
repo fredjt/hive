@@ -110,3 +110,13 @@ stronger model at that stage with `verification_model` (or
 - Configured but unreachable: the same, with the URL and HTTP status.
 - Provider failures report the provider, the base URL attempted, the
   HTTP status, and a truncated response body.
+
+## HIVE_THINKING — per-role thinking/effort adjuster
+
+The harness sends llama.cpp thinking switches per agent role via `chat_template_kwargs` (Qwen-style `enable_thinking`). Resolution: the `HIVE_THINKING` env var (off | low | high) wins; otherwise the per-role table in `lib/core/agent-harness.py` (`THINKING_BY_AGENT`); otherwise `off`.
+
+- `off` — `enable_thinking: false` (measured on the field box: 0 reasoning tokens, ~3x fewer completion tokens)
+- `low` — `enable_thinking: true` + `thinking_budget: 2048` (bounded; degrades to unbounded if the server ignores the budget)
+- `high` — `enable_thinking: true` unbounded
+
+Defaults: `verification-ic` / `verification-ic-admin` = high (reviews logic and diffs), `ic-admin` = low (deliverable writing, the turn-heavy cost center — 640f LLM calls in the 2026-12-16 overnight run), everything else = off. Non-openai wire dialects ignore the knob. Each run emits a `thinking-resolved` system event in its stream so the resolved level is visible.

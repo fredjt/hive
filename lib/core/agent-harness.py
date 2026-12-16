@@ -33,6 +33,8 @@ Environment variables:
   PROJECT_ROOT            project root (where .company/ lives)
   MCP_URL                 MCP server URL (default: http://127.0.0.1:7891/mcp)
   MAX_TURNS               max conversation turns (default: 50)
+  HIVE_THINKING             thinking level: off | low | high (per-role
+                            default from HIVE_AGENT when unset)
   HIVE_ALLOW_SHELL        if set to "false", disable shell commands
   HIVE_PROVIDER           explicit provider name (openai, anthropic, groq,
                           openrouter, ollama, google, unsloth)
@@ -657,6 +659,39 @@ def wire_style(api_style: str | None, api_base: str | None) -> str:
     return llm_providers.style_for_provider(provider)
 
 
+# Per-role thinking defaults (the HIVE_THINKING env var overrides any of
+# these). Verification reviews diffs and logic, so it thinks; deliverable
+# writers (ic-admin) are the turn-heavy cost center, so they get a bounded
+# budget; code agents run with thinking off for speed. 2026-12-16 overnight
+# run: ic-admin was 64% of all LLM calls. Switch is llama.cpp's
+# chat_template_kwargs.enable_thinking (measured 0 vs 38 reasoning tokens
+# on the field box).
+THINKING_BY_AGENT = {
+    "verification-ic": "high",
+    "verification-ic-admin": "high",
+    "ic-admin": "low",
+}
+THINKING_DEFAULT = "off"
+VALID_THINKING = ("off", "low", "high")
+
+
+def resolve_thinking(agent: str | None = None,
+                     explicit: str | None = None) -> str:
+    """Resolve the thinking level for an agent run.
+
+    Explicit ``explicit`` (the HIVE_THINKING env var) wins when valid;
+    otherwise the per-role table keyed on ``agent`` (HIVE_AGENT),
+    otherwise THINKING_DEFAULT. An invalid explicit value falls back to
+    the default rather than crashing the spawn.
+    """
+    if explicit:
+        if explicit in VALID_THINKING:
+            return explicit
+        return THINKING_DEFAULT
+    agent = agent or os.environ.get("HIVE_AGENT", "")
+    return THINKING_BY_AGENT.get(agent, THINKING_DEFAULT)
+
+
 def build_request_payload(
     messages: list[dict],
     model: str,
@@ -664,14 +699,18 @@ def build_request_payload(
     max_tokens: int = 8192,
     api_style: str | None = None,
     api_base: str | None = None,
+    thinking: str | None = None,
 ) -> dict:
     """Build the request body in the wire dialect's native shape.
 
     Dialect resolution (B.2): explicit api_style > detection from the
     base URL. Shape building itself lives in llm_providers.build_payload.
+    ``thinking`` (off/low/high) maps to chat_template_kwargs on the
+    openai dialect; other dialects ignore it.
     """
     style = wire_style(api_style, api_base if api_base is not None else os.environ.get("HIVE_API_BASE", ""))
-    return llm_providers.build_payload(style, messages, model, temperature, max_tokens)
+    return llm_providers.build_payload(style, messages, model, temperature,
+                                       max_tokens, thinking=thinking)
 
 
 def build_headers(api_base: str, api_key: str | None = None,
@@ -847,6 +886,7 @@ def call_llm_api(
     retries: int = 3,
     api_style: str | None = None,
     provider: str | None = None,
+    thinking: str | None = None,
 ) -> dict[str, Any]:
     """Call an LLM API with retry logic, in the provider's native wire shape.
 
@@ -866,6 +906,8 @@ def call_llm_api(
         api_style: Wire dialect ("openai" | "anthropic" | "gemini");
             resolved from the explicit provider when omitted.
         provider: Provider name (for attribution headers + error reports).
+        thinking: off|low|high; None resolves per-role (HIVE_THINKING env
+            beats the HIVE_AGENT table, which beats the default).
 
     Returns:
         Dict with ok/content/model/usage/error keys. On failure the error
@@ -896,7 +938,8 @@ def call_llm_api(
 
     style = wire_style(api_style, base)
     headers = build_headers(base, key, api_style=style, provider=provider or "")
-    payload = build_request_payload(messages, mdl, temp, max_tok, api_style=style)
+    payload = build_request_payload(messages, mdl, temp, max_tok, api_style=style,
+                                    thinking=resolve_thinking(explicit=thinking))
 
     url = llm_providers.endpoint_url(base, style, mdl)
     if not url:
@@ -2227,6 +2270,14 @@ def main() -> int:
     if args.selftest:
         resolved = llm_providers.resolve()
         return _run_selftest(resolved)
+
+    # One observable line per run so the resolved thinking level is
+    # visible in the stream (the knob is per-role; operators need to see
+    # which level a spawn actually got).
+    _thinking = resolve_thinking()
+    print(json.dumps({"type": "system", "event": "thinking-resolved",
+                      "thinking": _thinking,
+                      "agent": os.environ.get("HIVE_AGENT", "")}), flush=True)
 
     # Resolve LLM provider config: CLI args > HIVE_* env > [llm] config
     # > provider defaults (lib/core/llm_providers.py). Warnings go to

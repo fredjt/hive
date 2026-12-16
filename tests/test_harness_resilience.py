@@ -363,3 +363,36 @@ def test_stream_escape_hatch_env(monkeypatch):
         "HIVE_LLM_STREAM=0 must suppress the stream flag")
     assert result.get("ok") is True, result
     assert result.get("content") == "OK", result
+
+
+class TestThinkingAdjuster:
+    """2026-12-16: per-role thinking level (HIVE_THINKING / HIVE_AGENT)."""
+
+    def _harness(self):
+        import importlib.util
+        modname = "hive_agent_harness"
+        if modname in sys.modules:
+            return sys.modules[modname]
+        spec = importlib.util.spec_from_file_location(
+            modname, REPO / "lib" / "core" / "agent-harness.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[modname] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_role_table_defaults(self):
+        h = self._harness()
+        assert h.resolve_thinking(agent="verification-ic") == "high"
+        assert h.resolve_thinking(agent="verification-ic-admin") == "high"
+        assert h.resolve_thinking(agent="ic-admin") == "low"
+        assert h.resolve_thinking(agent="ic-engineer") == "off"
+        assert h.resolve_thinking(agent=None) == "off"
+
+    def test_env_override_wins(self):
+        h = self._harness()
+        assert h.resolve_thinking(agent="ic-admin", explicit="high") == "high"
+        assert h.resolve_thinking(agent="verification-ic", explicit="off") == "off"
+
+    def test_invalid_env_falls_back_to_default(self):
+        h = self._harness()
+        assert h.resolve_thinking(agent="ic-admin", explicit="yolo") == "off"

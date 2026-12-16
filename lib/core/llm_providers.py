@@ -226,8 +226,29 @@ def build_headers(api_style: str, api_key: str | None = None,
     return headers
 
 
+def thinking_kwargs(thinking: str | None) -> dict:
+    """llama.cpp/Qwen-style thinking switch for OpenAI-dialect payloads.
+
+    off  -> thinking disabled (field box: 0 vs 38 reasoning tokens on the
+            same prompt, 2026-12-16)
+    low  -> thinking on, bounded budget (degrades to unbounded if the
+            server ignores thinking_budget — acceptable)
+    high -> thinking on, unbounded
+    None -> {} (no field; server/model default)
+    Non-openai dialects ignore thinking (their own mechanisms).
+    """
+    if thinking == "off":
+        return {"enable_thinking": False}
+    if thinking == "low":
+        return {"enable_thinking": True, "thinking_budget": 2048}
+    if thinking == "high":
+        return {"enable_thinking": True}
+    return {}
+
+
 def build_payload(api_style: str, messages: list[dict], model: str,
-                  temperature: float = 0.7, max_tokens: int = 8192) -> dict:
+                  temperature: float = 0.7, max_tokens: int = 8192,
+                  thinking: str | None = None) -> dict:
     """Request body in the wire dialect's native shape."""
     if api_style == "anthropic":
         system_text = ""
@@ -257,8 +278,12 @@ def build_payload(api_style: str, messages: list[dict], model: str,
             payload["systemInstruction"] = {"parts": [{"text": system_text}]}
         return payload
     # openai style
-    return {"model": model, "messages": messages, "temperature": temperature,
-            "max_tokens": max_tokens}
+    payload = {"model": model, "messages": messages, "temperature": temperature,
+               "max_tokens": max_tokens}
+    ct = thinking_kwargs(thinking)
+    if ct:
+        payload["chat_template_kwargs"] = ct
+    return payload
 
 
 def parse_response_body(api_style: str, data: dict) -> dict:
