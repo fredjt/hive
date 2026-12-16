@@ -3597,3 +3597,20 @@ class TestAtomicStateWrites:
             leftovers.append(str(p))
         assert not leftovers, \
             f"tmp litter left behind the rename: {leftovers}"
+
+
+def test_sprint_lifecycle_admin_rework_carries_gate_feedback():
+    """2026-12-16: a bounced deliverable re-spawns WITH the gate/verification
+    feedback, not blind (mirror of the TDD-GREEN REWORK_HINT). The overnight
+    run had ic-admin at 64% of all LLM calls with FINANCE-0001/0002 burning
+    2-3 full ~60-turn cycles rediscovering the same content-gate failures."""
+    script = Path(__file__).resolve().parent.parent / "lib" / "tools" / "sprint-lifecycle.sh"
+    content = script.read_text()
+    assert 'REWORK MODE: A previous attempt on this deliverable FAILED review' in content
+    # The feedback source is the ticket's own gate/verification comments...
+    assert 'LAST_GATE_FEEDBACK=$(jq' in content
+    assert "GATE FAILURE|REJECTED by verification" in content
+    # ...and it is appended to the ic-admin prompt (not dropped).
+    start = content.index('PROMPT="$(load_agent_prompt "$SKILL_DIR/lib/agents/ic-admin.md")')
+    admin_block = content[start:content.index('agent-spawn.sh" -- "$PROMPT"', start)]
+    assert "$REWORK_HINT" in admin_block

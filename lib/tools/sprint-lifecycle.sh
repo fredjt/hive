@@ -1336,7 +1336,30 @@ run_deliverable_lifecycle() {
   DESC=$(jq -r '.description // ""' "$TFILE" 2>/dev/null)
   AC=$(jq -r '(.acceptance_criteria // []) | join("\n")' "$TFILE" 2>/dev/null)
 
-  local PROMPT
+  local PROMPT REWORK_HINT="" LAST_GATE_FEEDBACK
+  # Detect bounce-rework state (mirror of the TDD-GREEN REWORK_HINT): a
+  # bounced deliverable must re-spawn WITH the gate/verification
+  # feedback, not blind — 2026-12-16 overnight run: ic-admin was 64% of
+  # all LLM calls, with FINANCE-0001/0002 each burning 2-3 full ~60-turn
+  # cycles rediscovering the same content-gate failures from scratch.
+  LAST_GATE_FEEDBACK=$(jq -r '
+    (.comments // [])
+    | map(select((.body // "") | test("GATE FAILURE|REJECTED by verification|Gate failure"; "i")))
+    | last.body // ""
+  ' "$TFILE" 2>/dev/null)
+  if [ -n "$LAST_GATE_FEEDBACK" ]; then
+    REWORK_HINT="
+
+REWORK MODE: A previous attempt on this deliverable FAILED review.
+The exact gate/verification feedback from that attempt:
+
+${LAST_GATE_FEEDBACK}
+
+Address EVERY issue named above in the new deliverable. If the previous
+attempt left files under .company/, fix or replace them in place (do not
+write a parallel second copy). Do not re-derive what the feedback
+already tells you."
+  fi
   PROMPT="$(load_agent_prompt "$SKILL_DIR/lib/agents/ic-admin.md")
 
 --- STAGE: deliverable (ticket: $ticket, dept: $dept) ---
@@ -1373,7 +1396,7 @@ Do NOT:
   - spawn helpers
 
 When the deliverable and your summary comment are in place, EXIT 0.
-This script moves the ticket to in-review."
+This script moves the ticket to in-review.$REWORK_HINT"
 
   local LOG_TO="$COMPANY_DIR/logs/ic-${ticket}.log"
   mkdir -p "$(dirname "$LOG_TO")"
