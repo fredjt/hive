@@ -296,7 +296,23 @@ if [ -x "$INSTALL_DIR/venv/bin/python" ]; then
 else
   echo "agent-spawn: WARNING: no venv python at $INSTALL_DIR/venv/bin/python — falling back to python3 on PATH (LLM/MCP calls may be disabled if it lacks httpx)" >&2
 fi
+# MAX_TURNS env → --max-turns (the harness default is 50). Field run
+# 2026-12-16: ic-admin deliverable agents hit the 50-turn cap mid-task
+# (73 actions in 50 turns), exited 1, and bounced to retry from zero —
+# the cap must be tunable from the daemon environment without a code
+# change (agent-harness.py's docstring promised this knob; this is the
+# implementation). Invalid values warn and fall back to the default.
+TURN_ARG=""
+case "${MAX_TURNS:-}" in
+  "") ;;
+  *[!0-9]*|0)
+    echo "agent-spawn: WARNING: MAX_TURNS='${MAX_TURNS}' is not a positive integer — using harness default (50)" >&2
+    ;;
+  *) TURN_ARG="--max-turns $MAX_TURNS" ;;
+esac
+
 exec "$HARNESS_PY" -u "$HIVE_ROOT/lib/core/agent-harness.py" \
   --mcp-url "http://${MCP_HOST}:${MCP_PORT}/mcp" \
   $MODEL_ARG \
+  $TURN_ARG \
   -- "$PROMPT" 2>&1 | tee "$STREAM_FILE"

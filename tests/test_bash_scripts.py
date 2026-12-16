@@ -1699,12 +1699,15 @@ class TestAgentSpawnPython:
             os.chmod(vpy, 0o755)
         return root, marker
 
-    def _run_spawn(self, tmp_path, root):
+    def _run_spawn(self, tmp_path, root, extra_env=None):
         home = tmp_path / "home"
         (home / ".config" / "hive").mkdir(parents=True)
         env = os.environ.copy()
         env.pop("HIVE_INSTALL_DIR", None)
         env.pop("HIVE_VERIFICATION_MODEL", None)
+        env.pop("MAX_TURNS", None)
+        if extra_env:
+            env.update(extra_env)
         env.update({
             "HIVE_ROOT": str(root),
             "HOME": str(home),
@@ -1742,6 +1745,41 @@ class TestAgentSpawnPython:
         assert "WARNING" in r.stderr, (
             "expected the no-venv fallback to warn on stderr "
             f"(got: {r.stderr!r})")
+
+    @staticmethod
+    def _harness_argv(r):
+        for line in r.stdout.splitlines():
+            if line.startswith("{"):
+                return json.loads(line)["argv"]
+        raise AssertionError(f"no harness argv line in {r.stdout!r}")
+
+    def test_max_turns_env_forwarded_to_harness(self, tmp_path):
+        # Field run 2026-12-16: ic-admin deliverable agents died at the
+        # hardcoded 50-turn cap mid-task and bounced; the cap must be
+        # tunable from the daemon env without a code change.
+        root, _ = self._scratch(tmp_path, with_venv=False)
+        r = self._run_spawn(tmp_path, root, extra_env={"MAX_TURNS": "100"})
+        assert r.returncode == 0, f"{r.stdout!r} {r.stderr!r}"
+        argv = self._harness_argv(r)
+        assert "--max-turns" in argv and \
+            argv[argv.index("--max-turns") + 1] == "100", (
+                f"MAX_TURNS=100 must reach the harness as --max-turns 100: {argv}")
+
+    def test_no_max_turns_env_omits_flag(self, tmp_path):
+        root, _ = self._scratch(tmp_path, with_venv=False)
+        r = self._run_spawn(tmp_path, root)
+        assert r.returncode == 0, f"{r.stdout!r} {r.stderr!r}"
+        assert "--max-turns" not in self._harness_argv(r), (
+            "without MAX_TURNS the harness must keep its own default (50)")
+
+    def test_invalid_max_turns_warns_and_falls_back(self, tmp_path):
+        root, _ = self._scratch(tmp_path, with_venv=False)
+        r = self._run_spawn(tmp_path, root, extra_env={"MAX_TURNS": "abc"})
+        assert r.returncode == 0, f"{r.stdout!r} {r.stderr!r}"
+        argv = self._harness_argv(r)
+        assert "--max-turns" not in argv, \
+            f"invalid MAX_TURNS must not be forwarded: {argv}"
+        assert "MAX_TURNS" in r.stderr, f"invalid MAX_TURNS must warn: {r.stderr!r}"
 
 
 class TestAgentSpawnActiveRecord:
