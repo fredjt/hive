@@ -115,6 +115,15 @@ disk_usage_crit_pct = 90
 # Disk-usage report interval for done/ + archive/ ticket dirs (report only).
 ticket_disk_report_interval = 300
 
+[runtime]
+# Harness behavior knobs (the dashboard Config tab's live adjuster).
+# thinking: off | low | high — the global thinking level (HIVE_THINKING
+# wins). '' = unset: the per-role table applies (verification=high,
+# ic-admin=low, else off). max_turns: per-agent turn cap (MAX_TURNS
+# env wins). Both apply to agents spawned after the change.
+thinking   = ''
+max_turns  = 50
+
 [tdd]
 # Hard-split TDD: the first commit on a ticket branch must touch a test file.
 hard_split         = true

@@ -1551,6 +1551,10 @@ const esc = (s) => String(s == null ? '' : s);
 const ageAgo = (ms) => Math.round(ms / 1000) + 's ago';
 const localTime = (ts) => String(ts);
 const df = (k, v) => '<div>' + k + ': ' + esc(v == null ? '' : v) + '</div>';
+// 0.24: showConfig renders the live-settings form through a separate
+// top-level function — these tests exercise the doctor/llm-test
+// snapshot states only, so the form renders empty in the stub scope.
+const cfgLiveForm = () => '';
 eval(m[0]);
 showConfig().then(() => { process.stdout.write(html); })
   .catch((e) => { console.error(e); process.exit(1); });
@@ -3523,11 +3527,21 @@ class TestSseSpawnRegistry:
             "the GitHub page must listen for the gh-change event so a "
             "synced PR/issue refreshes without navigation")
 
-    def test_config_and_brief_named_read_only(self):
+    def test_config_and_brief_panel_contracts(self):
         content = _spa_text()
-        assert content.count("Read-only — refreshed when you open this view") >= 2, (
-            "Config and Brief must both name themselves read-only, "
-            "refreshed on navigation (they have no live SSE event)")
+        # 0.24: the Config panel is the LIVE settings adjuster (editable
+        # form over the merged config) — it no longer names itself
+        # read-only. Brief still does (it has no live SSE event).
+        assert content.count("Read-only — refreshed when you open this view") >= 1, (
+            "Brief must name itself read-only, refreshed on navigation "
+            "(it has no live SSE event)")
+        assert 'data-cfgkey="llm.model"' in content, (
+            "the Config panel must offer the LLM model as a live-adjustable "
+            "field (0.24 adjuster)")
+        assert "Save settings" in content, (
+            "the Config panel's adjuster form must have its save action")
+        assert "async function cfgSave" in content, (
+            "the adjuster's save path must be wired (POST /api/config/set)")
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not available")

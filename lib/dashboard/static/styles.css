@@ -356,3 +356,11 @@ a{color:#58a6ff;text-decoration:none}
   user-select: none;
   z-index: 5;
 }
+
+/* 0.24: live settings adjuster (Config tab form) */
+.cfg-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px 14px;margin:0 0 12px}
+.cfg-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#8b949e}
+.cfg-field span{font-weight:600;letter-spacing:.3px}
+.cfg-field input,.cfg-field select{background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:13px;padding:6px 9px;font-family:inherit}
+.cfg-field input:focus,.cfg-field select:focus{outline:none;border-color:#58a6ff}
+.cfg-actions{grid-column:1/-1;display:flex;align-items:center;margin-top:4px}

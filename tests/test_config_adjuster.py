@@ -1,0 +1,153 @@
+"""0.24 live settings adjuster — the config bridge scripts, and the
+harness's [runtime] config layer (env > config > table precedence).
+
+The write path is the CLI's canonical `config set` (type-checked TOML
+value, text-preserving upsert, parse-verified before the file is
+touched); the read path is `config show --json` (secrets masked).
+Both are exercised through their real bridges (lib/tools scripts),
+not by re-implementing the logic here.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TOOLS = REPO / "lib" / "tools"
+
+
+def _run(script: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    return subprocess.run(
+        ["bash", str(TOOLS / script), *args],
+        capture_output=True, text=True, timeout=30, env=e,
+    )
+
+
+class TestConfigBridgeScripts:
+    """config-show-json.sh / config-set.sh against a HIVE_CONFIG tmp file."""
+
+    def test_show_json_masks_secrets(self, tmp_path):
+        cfg = tmp_path / "config.toml"
+        cfg.write_text('[llm]\nmodel = "m1"\napi_key = "sk-secret"\n')
+        r = _run("config-show-json.sh", env={"HIVE_CONFIG": str(cfg)})
+        assert r.returncode == 0, r.stderr
+        doc = json.loads(r.stdout)
+        assert doc["llm"]["model"] == "m1"
+        # The secret is masked, never echoed.
+        assert doc["llm"]["api_key"] == "<set \u2014 masked>"
+        assert "sk-secret" not in r.stdout
+
+    def test_show_json_carries_runtime_section(self, tmp_path):
+        cfg = tmp_path / "config.toml"
+        cfg.write_text('[runtime]\nthinking = "high"\n')
+        r = _run("config-show-json.sh", env={"HIVE_CONFIG": str(cfg)})
+        assert r.returncode == 0, r.stderr
+        doc = json.loads(r.stdout)
+        assert doc["runtime"]["thinking"] == "high"
+
+    def test_set_get_roundtrip(self, tmp_path):
+        cfg = tmp_path / "config.toml"
+        r = _run("config-set.sh", "llm", "model", "new-model",
+                 env={"HIVE_CONFIG": str(cfg)})
+        assert r.returncode == 0, r.stderr
+        assert "Wrote llm.model" in r.stdout
+        g = _run("config-get.sh", "llm", "model", env={"HIVE_CONFIG": str(cfg)})
+        assert g.stdout.strip() == "new-model"
+
+    def test_set_requires_three_args(self):
+        r = _run("config-set.sh", "llm", "model")
+        assert r.returncode == 2
+
+    def test_set_creates_user_config_when_missing(self, tmp_path):
+        cfg = tmp_path / "config.toml"  # absent
+        r = _run("config-set.sh", "runtime", "thinking", "low",
+                 env={"HIVE_CONFIG": str(cfg)})
+        assert r.returncode == 0, r.stderr
+        assert cfg.is_file()
+        assert "runtime" in cfg.read_text()
+
+
+class TestRuntimeConfigLayer:
+    """The harness resolves [runtime] between the HIVE_* env vars and
+    the role tables. Each check runs in a FRESH interpreter (the xdist
+    contract: subprocess isolation, never an in-process import of a lib
+    module the worker already holds)."""
+
+    # The harness file is agent-harness.py (hyphen) — not importable by
+    # name, so each fresh interpreter loads it by file path.
+    def _hcode(self, body: str) -> str:
+        # body is ALREADY formatted by the caller (no % left in it); the
+        # % here converts the three path placeholders of the template.
+        tmpl = (
+            "import importlib.util, sys;"
+            "sys.path.insert(0, %r);"
+            "sys.path.insert(0, %r);"
+            "spec = importlib.util.spec_from_file_location("
+            "'agent_harness', %r);"
+            "m = importlib.util.module_from_spec(spec);"
+            "sys.modules['agent_harness'] = m;"
+            "spec.loader.exec_module(m);"
+            "ah = m;"
+        )
+        return (tmpl + body) % (
+            str(REPO / "lib" / "core"), str(REPO / "lib"),
+            str(REPO / "lib" / "core" / "agent-harness.py"))
+
+    def _resolve(self, tmp_path, cfg_text, agent="ic-engineer",
+                 explicit=None):
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(cfg_text)
+        code = self._hcode(
+            "print(ah.resolve_thinking(agent=%r, explicit=%r))"
+            % (agent, explicit)
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, "HIVE_CONFIG": str(cfg),
+                 "HIVE_AGENT": agent},
+        )
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+
+    def test_config_beats_table(self, tmp_path):
+        # ic-engineer's table entry is "off"; the config says high.
+        assert self._resolve(tmp_path, '[runtime]\nthinking = "high"') == "high"
+
+    def test_env_beats_config(self, tmp_path):
+        assert self._resolve(
+            tmp_path, '[runtime]\nthinking = "high"', explicit="low") == "low"
+
+    def test_unset_uses_table(self, tmp_path):
+        # '' = unset → the per-role table applies (ic-engineer → off).
+        assert self._resolve(tmp_path, '[runtime]\nthinking = ""') == "off"
+
+    def test_max_turns_fallback(self, tmp_path):
+        cfg = tmp_path / "config.toml"
+        cfg.write_text('[runtime]\nmax_turns = 80\n')
+        code = self._hcode(
+            "print(ah._runtime_config('max_turns', 50))")
+        r = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, "HIVE_CONFIG": str(cfg)},
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "80"
+
+    def test_unreadable_config_is_silent(self, tmp_path):
+        # A config read that fails for ANY reason must not crash the
+        # spawn — _runtime_config returns its default instead.
+        code = self._hcode(
+            "print(ah._runtime_config('thinking', 'off'))")
+        r = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, "HIVE_CONFIG": str(tmp_path / "does-not-exist.toml")},
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "off"

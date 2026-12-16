@@ -28,6 +28,14 @@ api_style        = ""   # unsloth only: "openai" or "anthropic"
 verification_model = ""
 
 
+[runtime]
+# Harness behavior knobs (lib/core/agent-harness.py). The dashboard's
+# Config tab edits these live; they apply to agents spawned after the
+# change (the harness resolves config per spawn). HIVE_* env vars win
+# (one-shot operator overrides).
+thinking   = ""   # off | low | high — '' = per-role table (verify=high, admin=low, rest=off)
+max_turns  = 50   # per-agent conversation-turn cap (MAX_TURNS env wins)
+
 [mcp]
 # HTTP transport for the dashboard, the CLI, and parallel-spawned agents.
 host = "127.0.0.1"

@@ -403,7 +403,9 @@
       "status": 200,
       "body": {
         "doctor": null,
-        "llm_test": null
+        "llm_test": null,
+        "config": null,
+        "config_error": "MCP unreachable: fetch failed"
       }
     }
   }

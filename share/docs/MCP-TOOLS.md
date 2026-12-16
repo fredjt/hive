@@ -1,6 +1,6 @@
 # Hive MCP Tools
 
-**~49 tools registered.** Most wrap bash scripts in `lib/tools/`; a few read `.company/` state directly. (The count drifts as tools are added; `lib/hive_mcp/tools/` is the truth.)
+**~51 tools registered.** Most wrap bash scripts in `lib/tools/`; a few read `.company/` state directly. (The count drifts as tools are added; `lib/hive_mcp/tools/` is the truth.)
 
 ### `agent_run_ic`
 
@@ -71,6 +71,21 @@ Read processes.json for daemon status.
 
 Args:
   - `project_root`: string (required)
+
+### `config_get`
+
+The merged config document (install defaults + user config), secrets masked. The dashboard Config tab's live-settings source of truth.
+
+Args:
+
+### `config_set`
+
+Set one config key (e.g. section='llm', key='model'). The value is rendered as type-checked TOML, the upsert is verified by re-parsing before the file is written. Changes apply to agents spawned after the write.
+
+Args:
+  - `section`: string (required)
+  - `key`: string (required)
+  - `value`: string (required)
 
 ### `gates_check`
 

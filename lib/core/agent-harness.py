@@ -675,19 +675,43 @@ THINKING_DEFAULT = "off"
 VALID_THINKING = ("off", "low", "high")
 
 
+def _runtime_config(key: str, default=None):
+    """One ``[runtime]`` value from the merged config (the dashboard
+    Config tab's live-settings layer) — ``default`` when absent or
+    unreadable. Precedence stays env > config > table: callers check
+    the HIVE_* env vars (one-shot operator overrides) first; the
+    per-role tables and built-in defaults come after. A config read
+    that fails for ANY reason is silent — a settings layer must never
+    crash a spawn."""
+    try:
+        import sys
+        lib_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if lib_root not in sys.path:
+            sys.path.insert(0, lib_root)
+        import hive_config
+        v = hive_config.get("runtime", key, None)
+        return default if v in (None, "") else v
+    except Exception:
+        return default
+
+
 def resolve_thinking(agent: str | None = None,
                      explicit: str | None = None) -> str:
     """Resolve the thinking level for an agent run.
 
     Explicit ``explicit`` (the HIVE_THINKING env var) wins when valid;
-    otherwise the per-role table keyed on ``agent`` (HIVE_AGENT),
-    otherwise THINKING_DEFAULT. An invalid explicit value falls back to
-    the default rather than crashing the spawn.
+    otherwise the ``[runtime] thinking`` config key (the dashboard's
+    live adjuster); otherwise the per-role table keyed on ``agent``
+    (HIVE_AGENT), otherwise THINKING_DEFAULT. An invalid explicit
+    value falls back to the default rather than crashing the spawn.
     """
     if explicit:
         if explicit in VALID_THINKING:
             return explicit
         return THINKING_DEFAULT
+    cfg = _runtime_config("thinking")
+    if cfg in VALID_THINKING:
+        return cfg
     agent = agent or os.environ.get("HIVE_AGENT", "")
     return THINKING_BY_AGENT.get(agent, THINKING_DEFAULT)
 
@@ -2250,7 +2274,8 @@ def main() -> int:
     parser.add_argument("prompt", nargs="?", help="Prompt text (or read from stdin)")
     parser.add_argument("--no-mcp", action="store_true", help="Disable MCP tool calls")
     parser.add_argument("--mcp-url", default=None, help="MCP server URL")
-    parser.add_argument("--max-turns", type=int, default=50, help="Max conversation turns")
+    parser.add_argument("--max-turns", type=int, default=None,
+                        help="Max conversation turns (config [runtime].max_turns, then 50)")
     parser.add_argument("--cwd", default=None, help="Working directory")
     parser.add_argument("--api-base", default=None, help="LLM API base URL (overrides HIVE_API_BASE)")
     parser.add_argument("--model", default=None, help="Model name (overrides HIVE_MODEL)")
@@ -2363,7 +2388,8 @@ def main() -> int:
         prompt=prompt,
         mcp_url=args.mcp_url,
         no_mcp=args.no_mcp,
-        max_turns=args.max_turns,
+        max_turns=(args.max_turns if args.max_turns is not None
+                   else _runtime_config("max_turns", 50)),
         cwd=args.cwd,
         api_base=args.api_base,
         model=args.model,

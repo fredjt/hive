@@ -896,8 +896,10 @@
             "ts": "2026-11-04T09:00:00Z"
           },
           "mtime_ms": 1767269625000,
-          "age_ms": 29843676668
-        }
+          "age_ms": 30192627435
+        },
+        "config": null,
+        "config_error": "MCP unreachable: fetch failed"
       }
     }
   }

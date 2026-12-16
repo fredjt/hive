@@ -28,6 +28,7 @@ TOOL_MODULES = [
     "sprint",
     "reports",
     "llm_usage",
+    "config",
     "github",
     "release",
 ]
