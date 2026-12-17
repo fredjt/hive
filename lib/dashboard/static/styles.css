@@ -360,6 +360,9 @@ a{color:#58a6ff;text-decoration:none}
 /* 0.24: live settings adjuster (Config tab form) */
 .cfg-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px 14px;margin:0 0 12px}
 .cfg-subhdr{grid-column:1/-1;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#6e7681;border-top:1px solid #30363d;padding-top:10px}
+.cfg-linkrow{grid-column:1/-1;display:flex;align-items:center;gap:7px;font-size:13px;color:#e6edf3;padding:7px 9px;background:#161b22;border:1px solid #30363d;border-radius:6px;cursor:pointer;margin-bottom:2px}
+.cfg-linkrow input{accent-color:#2f81f7;cursor:pointer}
+.cfg-linkhint{font-size:12px;color:#8b949e}
 .cfg-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#8b949e}
 .cfg-field span{font-weight:600;letter-spacing:.3px}
 .cfg-field input,.cfg-field select{background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:13px;padding:6px 9px;font-family:inherit}

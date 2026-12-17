@@ -3565,6 +3565,13 @@ class TestSseSpawnRegistry:
             "the thinking select must render the hidden '' default option")
         assert "'(default)'" in content and "'(inherit: global)'" in content, (
             "the thinking selects' default/inherit labels")
+        # Link-all-thinking-levels: one checkbox syncs every thinking
+        # dropdown (global, per-role, verification) — the edit happens in
+        # the DOM, so cfgSave's per-field diff writes the unified level
+        assert 'cfgThinkingLink' in content and 'data-thinklink' in content, (
+            "the link checkbox and the linked selects' marker")
+        assert 'cfgThinkSelChange' in content and 'cfgThinkLinkToggled' in content, (
+            "the link sync handlers")
 
     def test_config_and_brief_panel_contracts(self):
         content = _spa_text()
