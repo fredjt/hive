@@ -33,7 +33,7 @@ verification_model = ""
 # Config tab edits these live; they apply to agents spawned after the
 # change (the harness resolves config per spawn). HIVE_* env vars win
 # (one-shot operator overrides).
-thinking   = ""   # off | low | high — '' = per-role table (verify=high, admin=low, rest=off); [verification].thinking wins for verification agents
+thinking   = ""   # off | low | high — global default for every agent; '' = per-role table (verify=high, admin=low, rest=off). Overridden by [thinking].<role> (per role) and, for verification agents, [verification].thinking
 max_turns  = 50   # per-agent conversation-turn cap (MAX_TURNS env wins; [verification].max_turns wins for verification agents when > 0)
 
 [verification]
@@ -52,8 +52,23 @@ model      = ""
 base_url   = ""
 api_key    = ""
 api_style  = ""
-thinking   = ""   # off | low | high — '' = inherit [runtime].thinking
+thinking   = ""   # off | low | high — blanket level for verification agents; '' = inherit ([thinking].<role> first, then [runtime].thinking)
 max_turns  = 0    # 0 = inherit [runtime].max_turns
+
+[thinking]
+# Per-role thinking overrides — the dashboard Config tab's per-role
+# dropdowns write here. KEYS ARE AGENT NAMES (HIVE_AGENT: ceo, vp-legal,
+# ic-admin, verification-ic, ...) and the roster is open-ended, so any
+# agent name is a valid key (the A1 unknown-key check exempts this
+# section's keys — OPEN_VALUE_SECTIONS). Values: off | low | high;
+# '' = inherit. Resolution: HIVE_THINKING env > [thinking].<role> >
+# [verification].thinking (verification agents) > [runtime].thinking >
+# the built-in role table > off.
+# The three roles the built-in table gives non-off defaults are seeded
+# here; add any other role by editing this file or the Config tab.
+verification-ic       = ""
+verification-ic-admin = ""
+ic-admin              = ""
 
 [mcp]
 # HTTP transport for the dashboard, the CLI, and parallel-spawned agents.

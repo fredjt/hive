@@ -305,6 +305,7 @@ class TestConfigDefaults:
         expected = {
             "paths", "llm", "mcp", "dashboard", "logs", "github", "release",
             "sprint", "worktree", "health", "tdd", "runtime", "verification",
+            "thinking",
         }
         missing = expected - set(config)
         extra = set(config) - expected

@@ -618,6 +618,21 @@ class TestConfigIntegrity:
             "a config with only known keys must not trigger the integrity check"
         assert "unknown section" not in r.stdout
 
+    def test_doctor_stays_green_on_per_role_thinking_keys(self, tmp_path):
+        # [thinking] is an OPEN_VALUE_SECTIONS section: its keys are
+        # agent names (data, not schema — the roster is open-ended),
+        # so any role the dashboard's per-role dropdowns can write is
+        # valid and doctor must not flag it. A typo'd SECTION still
+        # fails (the tests above).
+        self._write_user_config(
+            tmp_path, '[thinking]\nvp-legal = "low"\nic-admin = ""\n'
+                      'some-future-role = "high"\n')
+        r = self._run(tmp_path, "doctor")
+        assert "unknown key" not in r.stdout, \
+            "per-role thinking keys are data, not schema — doctor must " \
+            "not flag a valid agent name"
+        assert "unknown section" not in r.stdout
+
     def test_config_show_marks_unknown_keys(self, tmp_path):
         # 0.18 T1: the human table is the default face; the machine
         # marking moved to `show --json` (same top-level contract).

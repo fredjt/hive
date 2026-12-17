@@ -224,3 +224,57 @@ class TestRuntimeConfigLayer:
         # The CLI arg (the MAX_TURNS env path) beats everything.
         assert _mt(base + '\n[verification]\nmax_turns = 25',
                    "verification-ic", cli=7) == "7"
+
+    # --- per-role [thinking] layer (the Config tab's per-role dropdowns)
+
+    def test_per_role_beats_runtime(self, tmp_path):
+        # The per-role section is the most specific config layer:
+        # runtime says high, ic-engineer's own key says low → low.
+        cfg = ('[runtime]\nthinking = "high"\n'
+               '[thinking]\nic-engineer = "low"')
+        assert self._resolve(tmp_path, cfg) == "low"
+
+    def test_per_role_beats_verification_profile(self, tmp_path):
+        # Per-role wins over the blanket [verification] knob for the
+        # role it names (verification-ic's table entry is high anyway —
+        # the profile says off, the per-role key says high).
+        cfg = ('[verification]\nthinking = "off"\n'
+               '[thinking]\nverification-ic = "high"')
+        assert self._resolve(
+            tmp_path, cfg, agent="verification-ic") == "high"
+
+    def test_per_role_empty_inherits(self, tmp_path):
+        # '' = unset — the chain falls through: with a global layer set,
+        # runtime high applies to ic-admin (NOT the table's low).
+        cfg = '[runtime]\nthinking = "high"\n[thinking]\nic-admin = ""'
+        assert self._resolve(tmp_path, cfg, agent="ic-admin") == "high"
+        # With no global layer set, the table wins (ic-admin → low).
+        assert self._resolve(
+            tmp_path, '[thinking]\nic-admin = ""',
+            agent="ic-admin") == "low"
+
+    def test_per_role_invalid_falls_through(self, tmp_path):
+        # A value outside VALID_THINKING never crashes the spawn — it
+        # falls through to the next layer (runtime high).
+        cfg = ('[runtime]\nthinking = "high"\n'
+               '[thinking]\nic-admin = "bogus"')
+        assert self._resolve(tmp_path, cfg, agent="ic-admin") == "high"
+
+    def test_per_role_does_not_leak_across_roles(self, tmp_path):
+        # ic-engineer never reads ic-admin's key (table → off).
+        assert self._resolve(
+            tmp_path, '[thinking]\nic-admin = "high"') == "off"
+
+    def test_env_beats_per_role(self, tmp_path):
+        cfg = '[thinking]\nic-engineer = "low"'
+        assert self._resolve(
+            tmp_path, cfg, agent="ic-engineer",
+            explicit="high") == "high"
+
+    def test_unseeded_role_key_works(self, tmp_path):
+        # The roster is open-ended: a role the defaults file never
+        # seeded (vp-legal) is still a valid [thinking] key.
+        cfg = ('[runtime]\nthinking = "high"\n'
+               '[thinking]\nvp-legal = "off"')
+        assert self._resolve(
+            tmp_path, cfg, agent="vp-legal") == "off"

@@ -33,8 +33,11 @@ Environment variables:
   PROJECT_ROOT            project root (where .company/ lives)
   MCP_URL                 MCP server URL (default: http://127.0.0.1:7891/mcp)
   MAX_TURNS               max conversation turns (default: 50)
-  HIVE_THINKING             thinking level: off | low | high (per-role
-                            default from HIVE_AGENT when unset)
+  HIVE_THINKING             thinking level: off | low | high. Unset →
+                            per-role resolution: [thinking].<HIVE_AGENT>
+                            (the Config tab's per-role dropdowns) >
+                            [verification].thinking > [runtime].thinking >
+                            the built-in role table (default off)
   HIVE_ALLOW_SHELL        if set to "false", disable shell commands
   HIVE_PROVIDER           explicit provider name (openai, anthropic, groq,
                           openrouter, ollama, google, unsloth)
@@ -659,8 +662,9 @@ def wire_style(api_style: str | None, api_base: str | None) -> str:
     return llm_providers.style_for_provider(provider)
 
 
-# Per-role thinking defaults (the HIVE_THINKING env var overrides any of
-# these). Verification reviews diffs and logic, so it thinks; deliverable
+# Per-role thinking defaults (the HIVE_THINKING env var and the
+# [thinking] section's per-role keys override any of these). Verification
+# reviews diffs and logic, so it thinks; deliverable
 # writers (ic-admin) are the turn-heavy cost center, so they get a bounded
 # budget; code agents run with thinking off for speed. 2026-12-16 overnight
 # run: ic-admin was 64% of all LLM calls. Switch is llama.cpp's
@@ -730,19 +734,26 @@ def resolve_thinking(agent: str | None = None,
     """Resolve the thinking level for an agent run.
 
     Precedence: explicit ``explicit`` (the HIVE_THINKING env var) wins
-    when valid; then ``[verification] thinking`` for verification
-    agents (the profile layer — the default/verification thinking
-    split is set there); then ``[runtime] thinking`` (the dashboard's
-    live adjuster, every agent); then the per-role table keyed on
-    ``agent`` (HIVE_AGENT); otherwise THINKING_DEFAULT. An invalid
-    explicit value falls back to the default rather than crashing the
-    spawn.
+    when valid; then the per-role ``[thinking]`` layer keyed on
+    ``agent`` (the dashboard's per-role thinking dropdowns — the most
+    specific config layer); then ``[verification] thinking`` for
+    verification agents (the profile layer — the default/verification
+    thinking split is set there); then ``[runtime] thinking`` (the
+    dashboard's live adjuster, every agent); then the per-role table
+    keyed on ``agent`` (HIVE_AGENT); otherwise THINKING_DEFAULT. An
+    invalid explicit value falls back to the default rather than
+    crashing the spawn; an invalid per-role value falls through to the
+    next layer.
     """
     if explicit:
         if explicit in VALID_THINKING:
             return explicit
         return THINKING_DEFAULT
     agent = agent or os.environ.get("HIVE_AGENT", "")
+    if agent:
+        v = _config_value("thinking", agent)
+        if v in VALID_THINKING:
+            return v
     if agent.startswith("verification"):
         v = _verification_config("thinking")
         if v in VALID_THINKING:

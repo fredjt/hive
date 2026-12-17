@@ -123,12 +123,22 @@ def known_paths(schema: dict) -> list[str]:
     return out
 
 
+# Sections whose KEYS are data, not schema: [thinking] is keyed on agent
+# names (ceo, vp-legal, ic-admin, ...) and the roster is open-ended — a
+# new department's VP is a new valid key no defaults file could pin.
+# The section itself must still be known; its keys are exempt from the
+# A1 unknown-key check (a typo'd SECTION still fails, a per-role key
+# never does).
+OPEN_VALUE_SECTIONS = {"thinking"}
+
+
 def unknown_config_keys(user_cfg: dict, schema: dict) -> list[str]:
     """A1: collect unknown sections and keys in a user config, relative to
     the defaults schema. Returns sorted dotted 'section.key' offenders —
     an unknown section contributes one entry per key it holds (and the bare
     section name when it has none). Empty means every user key is known,
-    so a typo'd section or key can no longer ship invisibly."""
+    so a typo'd section or key can no longer ship invisibly. Keys of an
+    OPEN_VALUE_SECTIONS section are exempt (their names are data)."""
     offenders: set[str] = set()
     known_sections = {s for s in schema if isinstance(schema[s], dict)}
     for section, value in user_cfg.items():
@@ -137,6 +147,8 @@ def unknown_config_keys(user_cfg: dict, schema: dict) -> list[str]:
                 offenders.update(f"{section}.{k}" for k in value)
             if not isinstance(value, dict) or not value:
                 offenders.add(section)
+            continue
+        if section in OPEN_VALUE_SECTIONS:
             continue
         known_keys = set(schema[section])
         if isinstance(value, dict):

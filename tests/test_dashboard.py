@@ -3554,6 +3554,17 @@ class TestSseSpawnRegistry:
             "model and thinking fields")
         assert "cfg-subhdr" in content, (
             "the verification profile group needs its subheader marker")
+        # The per-role thinking dropdowns (the [thinking] section, keyed
+        # on agent names): one row per roster agent plus the three
+        # built-in table roles, saved through the same data-cfgkey path.
+        assert "cfgThinkingRoles" in content \
+            and "Thinking per role" in content, (
+            "the Config panel must offer per-role thinking dropdowns")
+        assert 'data-cfgkey="thinking.' in content, (
+            "the per-role dropdowns must save through thinking.<role> "
+            "config keys")
+        assert "d._roles" in content, (
+            "the per-role rows must come from the roster's agent names")
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not available")

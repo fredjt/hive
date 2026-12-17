@@ -113,13 +113,17 @@ stronger model at that stage with `verification_model` (or
 
 ## HIVE_THINKING — per-role thinking/effort adjuster
 
-The harness sends llama.cpp thinking switches per agent role via `chat_template_kwargs` (Qwen-style `enable_thinking`). Resolution: the `HIVE_THINKING` env var (off | low | high) wins; otherwise `[verification] thinking` for verification agents; otherwise `[runtime] thinking` (the dashboard's live adjuster — every agent); otherwise the per-role table in `lib/core/agent-harness.py` (`THINKING_BY_AGENT`); otherwise `off`.
+The harness sends llama.cpp thinking switches per agent role via `chat_template_kwargs` (Qwen-style `enable_thinking`). Resolution: the `HIVE_THINKING` env var (off | low | high) wins; otherwise the per-role `[thinking]` section (keyed on the agent name — the dashboard's per-role dropdowns); otherwise `[verification] thinking` for verification agents; otherwise `[runtime] thinking` (the dashboard's live adjuster — every agent); otherwise the per-role table in `lib/core/agent-harness.py` (`THINKING_BY_AGENT`); otherwise `off`.
 
 - `off` — `enable_thinking: false` (measured on the field box: 0 reasoning tokens, ~3x fewer completion tokens)
 - `low` — `enable_thinking: true` + `thinking_budget: 2048` (bounded; degrades to unbounded if the server ignores the budget)
 - `high` — `enable_thinking: true` unbounded
 
 Defaults: `verification-ic` / `verification-ic-admin` = high (reviews logic and diffs), `ic-admin` = low (deliverable writing, the turn-heavy cost center — 640f LLM calls in the 2026-12-16 overnight run), everything else = off. Non-openai wire dialects ignore the knob. Each run emits a `thinking-resolved` system event in its stream so the resolved level is visible.
+
+### Thinking per role — the `[thinking]` section
+
+The Config tab's **Thinking per role** dropdowns write the `[thinking]` config section, keyed on agent names (`HIVE_AGENT`: `ceo`, `vp-legal`, `ic-admin`, `verification-ic`, …). Values are `off` | `low` | `high`; an empty value (the default, rendered as **(inherit)**) falls through to the next layer — `[verification].thinking` for verification agents, then `[runtime].thinking`, then the built-in role table. This is the most specific config layer: it beats the global `thinking (global)` knob and the verification profile for the role it names, so per-role exceptions compose with any global setting (e.g. global `high` + `ic-admin = off`). The roster is open-ended — any agent name is a valid key, so the A1 unknown-key validation exempts this section's keys (`OPEN_VALUE_SECTIONS` in `lib/core/llm_providers.py`; a typo'd *section* still fails doctor). The dashboard renders one row per roster agent plus the three table roles, so a new department's VP gets a dropdown as soon as it spawns. `HIVE_THINKING` (env) still wins over everything, per run.
 
 ### The `[verification]` profile — a separate LLM layer for verification
 

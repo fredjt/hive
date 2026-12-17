@@ -119,8 +119,9 @@ ticket_disk_report_interval = 300
 # Harness behavior knobs (the dashboard Config tab's live adjuster).
 # thinking: off | low | high — the global thinking level (HIVE_THINKING
 # wins). '' = unset: the per-role table applies (verification=high,
-# ic-admin=low, else off). max_turns: per-agent turn cap (MAX_TURNS
-# env wins). Both apply to agents spawned after the change.
+# ic-admin=low, else off). Overridden per role by the [thinking]
+# section below. max_turns: per-agent turn cap (MAX_TURNS env wins).
+# Both apply to agents spawned after the change.
 thinking   = ''
 max_turns  = 50
 
@@ -138,6 +139,18 @@ api_key    = ''
 api_style  = ''
 thinking   = ''
 max_turns  = 0
+
+[thinking]
+# Per-role thinking overrides — the dashboard Config tab's per-role
+# dropdowns write here. KEYS ARE AGENT NAMES (ceo, vp-legal, ic-admin,
+# verification-ic, ...) and the roster is open-ended, so any agent name
+# is a valid key. Values: off | low | high; '' = inherit.
+# Resolution: HIVE_THINKING env > [thinking].<role> >
+# [verification].thinking (verification agents) > [runtime].thinking >
+# the built-in role table > off.
+verification-ic       = ''
+verification-ic-admin = ''
+ic-admin              = ''
 
 [tdd]
 # Hard-split TDD: the first commit on a ticket branch must touch a test file.
