@@ -299,6 +299,13 @@ class TestConfigDefaults:
         sec = "clau" + "de"
         assert sec not in config, "etc/config.defaults.toml still has the retired section"
 
+    def test_runtime_thinking_defaults_to_low(self):
+        """The dashboard shows low as the actual default for every
+        thinking dropdown (no inherit/default pseudo-state); the
+        global default it writes must match."""
+        config = self._load()
+        assert config['runtime']['thinking'] == 'low'
+
     def test_config_sections_match_schema(self):
         """A.2: pin the config surface so a section sneaks back in loudly."""
         config = self._load()

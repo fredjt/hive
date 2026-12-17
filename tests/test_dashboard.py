@@ -3558,13 +3558,15 @@ class TestSseSpawnRegistry:
             "llm-models.sh directly — no MCP hop, ships via hive restart)")
         assert (root / 'lib' / 'tools' / 'llm-models.sh').is_file(), (
             "the llm-models.sh bridge script must exist")
-        # global thinking dropdown: per-role thinking is not a selectable
-        # mode (the per-role table below has its own dropdowns); the ''
-        # state survives as a hidden option (a reset, not a choice)
-        assert "' hidden':" in content, (
-            "the thinking select must render the hidden '' default option")
-        assert "'(default)'" in content and "'(inherit: global)'" in content, (
-            "the thinking selects' default/inherit labels")
+        # thinking selects hold real levels only: the link checkbox
+        # replaces the global dropdown (the key survives as a hidden
+        # input the sync writes), and unset values display + save low
+        assert 'data-cfgkey="runtime.thinking"' in content and 'type="hidden"' in content, (
+            "the global thinking key survives as a hidden input under the link")
+        assert "'(default)'" not in content and "'(inherit)'" not in content, (
+            "no inherit/default pseudo-states in the thinking selects")
+        assert "['low','low']" in content, (
+            "low is a real option in the thinking selects")
         # Link-all-thinking-levels: one checkbox syncs every thinking
         # dropdown (global, per-role, verification) — the edit happens in
         # the DOM, so cfgSave's per-field diff writes the unified level
