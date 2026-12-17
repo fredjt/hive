@@ -268,6 +268,27 @@ class TestSpaSmoke:
     #    host's (0.21 — CI drifted /api/gh/mirror: the runner's gh is
     #    not authenticated, the record machine's was) ───────────────────
 
+    def test_static_responses_are_no_cache(self, tmp_path):
+        # Static assets must never be heuristically cached: the
+        # dashboard's JS/CSS change between deploys, and a stale
+        # browser copy shows old renders — the literal-\n chat report
+        # survived one deploy purely on browser cache. no-cache forces
+        # revalidation, so a refresh always picks up the new files.
+        company = tmp_path / "company"
+        (company / "tickets").mkdir(parents=True)
+        (company / "chat").mkdir()
+        (company / "logs").mkdir()
+        proc, port = self._start_server(company)
+        try:
+            for url in (f"http://127.0.0.1:{port}/",
+                        f"http://127.0.0.1:{port}/app.js",
+                        f"http://127.0.0.1:{port}/styles.css"):
+                with urllib.request.urlopen(url, timeout=5) as r:
+                    assert r.headers.get("Cache-Control") == "no-cache", url
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
     def test_gh_stub_wins_path_and_reports_authed(self):
         """The stub gh must WIN PATH resolution ahead of any host gh
         (authed or not) and answer `auth status` as authenticated — the
