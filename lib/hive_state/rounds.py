@@ -89,7 +89,8 @@ def _write(root, rel: str, data: dict) -> None:
 
 def round_append(stage: str, agent: str, dept: str, role: str,
                  ticket: str, status: str,
-                 company_dir: str | None = None) -> dict:
+                 company_dir: str | None = None,
+                 exit_code: int | None = None) -> dict:
     """Append (or complete) one round entry; returns the entry.
 
     status="running" appends a new entry; done/failed/skipped flips the
@@ -128,6 +129,8 @@ def round_append(stage: str, agent: str, dept: str, role: str,
             if idx >= 0:
                 entries[idx]["status"] = status
                 entries[idx]["ended_at"] = now
+                if exit_code is not None:
+                    entries[idx]["exit_code"] = exit_code
                 entry = entries[idx]
             else:
                 label = ticket if ticket else agent

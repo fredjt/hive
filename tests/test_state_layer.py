@@ -851,3 +851,28 @@ class TestRoundReconcile:
         assert r.returncode == 0, r.stderr
         assert parse(r)["reconciled"] == 0
         assert p.stat().st_mtime_ns == mtime_before
+
+
+class TestRoundExitCode:
+    def test_result_flip_records_exit_code(self, company):
+        run_state("round-append", "--stage", "tdd-red", "--agent", "ic-tester",
+                  "--dept", "it", "--role", "IC-Tester", "--ticket", "IT-0099",
+                  "--status", "running", company_dir=company)
+        r = run_state("round-append", "--stage", "tdd-red", "--agent", "ic-tester",
+                      "--dept", "it", "--role", "IC-Tester", "--ticket", "IT-0099",
+                      "--status", "failed", "--exit-code", "1", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        data = json.loads((company / "rounds" / "current-round.json").read_text())
+        assert len(data["entries"]) == 1  # flipped in place, not appended
+        assert data["entries"][0]["status"] == "failed"
+        assert data["entries"][0]["exit_code"] == 1
+
+    def test_exit_code_defaults_null_without_flag(self, company):
+        run_state("round-append", "--stage", "verify", "--agent", "verification-ic",
+                  "--dept", "it", "--role", "Verification-IC", "--ticket", "IT-0098",
+                  "--status", "running", company_dir=company)
+        run_state("round-append", "--stage", "verify", "--agent", "verification-ic",
+                  "--dept", "it", "--role", "Verification-IC", "--ticket", "IT-0098",
+                  "--status", "done", company_dir=company)
+        data = json.loads((company / "rounds" / "current-round.json").read_text())
+        assert data["entries"][0]["exit_code"] is None

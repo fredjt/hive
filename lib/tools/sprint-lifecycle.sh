@@ -159,9 +159,9 @@ ROUND_FILE="$COMPANY_DIR/rounds/current-round.json"
 # tmp+os.replace + schema validation live there; a racing writer can no
 # longer clobber an entry that lands mid read-modify-write cycle.
 round_ensure(){ :; }  # round-append creates the log on first write
-round_entry(){ # kind agent dept role ticket status
+round_entry(){ # kind agent dept role ticket status [exit_code]
   hs round-append --stage "$1" --agent "$2" --dept "$3" --role "$4" \
-    --ticket "$5" --status "$6" >/dev/null 2>&1 || true
+    --ticket "$5" --status "$6" ${7:+--exit-code "$7"} >/dev/null 2>&1 || true
 }
 round_archive(){
   hs round-archive >/dev/null 2>&1 || true
@@ -629,7 +629,7 @@ runs next automatically."
     bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
       9<&- >> "$LOG_TO" 2>&1
     EC=$?
-    round_entry "plan-ceo" "ceo" "executive" "CEO" "" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+    round_entry "plan-ceo" "ceo" "executive" "CEO" "" "$([ "$EC" -eq 0 ] && echo done || echo failed)" "$EC" 2>/dev/null || true
     if [ $EC -ne 0 ]; then
       # H2 (2026-12-13 field run): a non-zero exit does NOT mean the
       # direction is missing — the field shape was a false
@@ -738,7 +738,7 @@ After filing/refining, EXIT. Sprint-fill and ticket processing run next."
       bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
         9<&- >> "$LOG_TO" 2>&1
       VPEC=$?
-      round_entry "plan-vp" "$agent" "$dept" "VP" "" "$([ "$VPEC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+      round_entry "plan-vp" "$agent" "$dept" "VP" "" "$([ "$VPEC" -eq 0 ] && echo done || echo failed)" "$VPEC" 2>/dev/null || true
       if [ "$VPEC" -ne 0 ]; then
         break
       fi
@@ -917,7 +917,7 @@ After committing the failing test, EXIT. The engineer will run next.$FRESH_HINT"
     bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
       9<&- >> "$LOG_TO" 2>&1
     EC=$?
-    round_entry "tdd-red" "ic-tester" "$dept" "IC-Tester" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+    round_entry "tdd-red" "ic-tester" "$dept" "IC-Tester" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" "$EC" 2>/dev/null || true
 
     if [ $EC -ne 0 ]; then
       # F10 (overnight run 2026-12-12): the breaker only counted plan and
@@ -1085,7 +1085,7 @@ After exit 0, this script will:
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
-  round_entry "tdd-green" "$AGENT" "$dept" "IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+  round_entry "tdd-green" "$AGENT" "$dept" "IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" "$EC" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
     llm_outage_note_failure "$LOG_TO" "tdd-green" "$EC"  # F10
@@ -1270,7 +1270,7 @@ After approve or bounce, EXIT. This script handles the status move."
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
-  round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+  round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" "$EC" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
     llm_outage_note_failure "$LOG_TO" "verify" "$EC"  # F10
@@ -1417,7 +1417,7 @@ This script moves the ticket to in-review.$REWORK_HINT"
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
-  round_entry "$(ss_get_stage)" "ic-admin" "$dept" "IC-Admin" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+  round_entry "$(ss_get_stage)" "ic-admin" "$dept" "IC-Admin" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" "$EC" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
     llm_outage_note_failure "$LOG_TO" "deliverable-doer" "$EC"  # F10
@@ -1519,7 +1519,7 @@ After approve or bounce, EXIT. This script handles the status move."
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1
   EC=$?
-  round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+  round_entry "verify" "$VERIF_AGENT" "$dept" "Verification-IC" "$ticket" "$([ "$EC" -eq 0 ] && echo done || echo failed)" "$EC" 2>/dev/null || true
 
   if [ $EC -ne 0 ]; then
     llm_outage_note_failure "$LOG_TO" "verify-deliverable" "$EC"  # F10
@@ -1813,7 +1813,7 @@ run_release_verify() {
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$VERIFY_LOG_PATH" 2>&1
   local RIC_EC=$?
-  round_entry "release-verify" "release-ic" "executive" "Release-IC" "" "$([ "$RIC_EC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+  round_entry "release-verify" "release-ic" "executive" "Release-IC" "" "$([ "$RIC_EC" -eq 0 ] && echo done || echo failed)" "$RIC_EC" 2>/dev/null || true
   llm_outage_note_failure "$VERIFY_LOG_PATH" "release-verify" "$RIC_EC"
 
   VERDICT=$(grep -m1 -E '^VERDICT:' "$VERIFY_LOG_PATH" 2>/dev/null | awk -F: '{gsub(/^[ ]+/,"",$2); print $2}')
@@ -1951,7 +1951,7 @@ After writing, EXIT."
   bash "$SKILL_DIR/lib/core/agent-spawn.sh" -- "$PROMPT" \
     9<&- >> "$LOG_TO" 2>&1 || VP_RC=$?
   round_entry "vp-review" "$agent" "$dept" "VP" "" \
-    "$([ "$VP_RC" -eq 0 ] && echo done || echo failed)" 2>/dev/null || true
+    "$([ "$VP_RC" -eq 0 ] && echo done || echo failed)" "$VP_RC" 2>/dev/null || true
   if [ "$VP_RC" -ne 0 ]; then
     llm_outage_note_failure "$LOG_TO" "vp-review" "$VP_RC"  # F10
     log "  VP $dept review failed"

@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stage"); p.add_argument("--agent"); p.add_argument("--dept")
     p.add_argument("--role"); p.add_argument("--ticket", default="")
     p.add_argument("--status", default="running")
+    p.add_argument("--exit-code", type=int, default=None)
     p = sub.add_parser("jsonl-append")
     p.add_argument("rel"); p.add_argument("--line", default="")
     p.add_argument("--keep", type=int, default=None)
@@ -216,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if a.op == "round-append":
             entry = round_append(a.stage, a.agent, a.dept, a.role,
-                                         a.ticket, a.status, cd)
+                                         a.ticket, a.status, cd, a.exit_code)
             return _emit(True, entry)
 
         if a.op == "round-reconcile":
