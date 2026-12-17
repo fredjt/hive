@@ -380,8 +380,19 @@ class TestThinkingAdjuster:
         spec.loader.exec_module(mod)
         return mod
 
-    def test_role_table_defaults(self):
+    def test_role_table_defaults(self, monkeypatch):
+        # Shipped default: [runtime] thinking = "low" in
+        # etc/config.defaults.toml is an ACTUAL value that beats the
+        # per-role table — the dashboard shows the level the harness
+        # really resolves (what-you-see-is-what-you-get).
         h = self._harness()
+        assert h.resolve_thinking(agent="verification-ic") == "low"
+        assert h.resolve_thinking(agent="ic-engineer") == "low"
+        # With the config layers blank (a manual thinking = "" in the
+        # user config), the per-role table is still the fallback.
+        monkeypatch.setattr(h, "_config_value", lambda *a, **k: "")
+        monkeypatch.setattr(h, "_verification_config", lambda *a, **k: "")
+        monkeypatch.setattr(h, "_runtime_config", lambda *a, **k: "")
         assert h.resolve_thinking(agent="verification-ic") == "high"
         assert h.resolve_thinking(agent="verification-ic-admin") == "high"
         assert h.resolve_thinking(agent="ic-admin") == "low"

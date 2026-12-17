@@ -161,8 +161,12 @@ class TestRuntimeConfigLayer:
 
     def test_unreadable_config_is_silent(self, tmp_path):
         # A config read that fails for ANY reason must not crash the
-        # spawn — _runtime_config returns its default instead.
+        # spawn — _runtime_config returns its default instead. The
+        # shipped defaults layer still answers: an unknown key falls
+        # to the caller's default, and thinking falls to the shipped
+        # "low" (silent fall-through, never a crash).
         code = self._hcode(
+            "print(ah._runtime_config('no_such_key', 'off'))\n"
             "print(ah._runtime_config('thinking', 'off'))")
         r = subprocess.run(
             [sys.executable, "-c", code],
@@ -170,7 +174,7 @@ class TestRuntimeConfigLayer:
             env={**os.environ, "HIVE_CONFIG": str(tmp_path / "does-not-exist.toml")},
         )
         assert r.returncode == 0, r.stderr
-        assert r.stdout.strip() == "off"
+        assert r.stdout.split() == ["off", "low"]
 
     def test_verification_thinking_beats_runtime(self, tmp_path):
         # The [verification] layer overrides [runtime] for verification
@@ -261,9 +265,10 @@ class TestRuntimeConfigLayer:
         assert self._resolve(tmp_path, cfg, agent="ic-admin") == "high"
 
     def test_per_role_does_not_leak_across_roles(self, tmp_path):
-        # ic-engineer never reads ic-admin's key (table → off).
+        # A role with no [thinking] key never reads ic-admin's — it
+        # lands on the shipped [runtime] default ("low"), not "high".
         assert self._resolve(
-            tmp_path, '[thinking]\nic-admin = "high"') == "off"
+            tmp_path, '[thinking]\nic-admin = "high"') == "low"
 
     def test_env_beats_per_role(self, tmp_path):
         cfg = '[thinking]\nic-engineer = "low"'
