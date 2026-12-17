@@ -45,8 +45,6 @@ def user_config_path(env: dict | None = None) -> Path:
     return Path(home) / ".config" / "hive" / "config.toml"
 
 
-def defaults_path() -> Path:
-    return _hive_root() / "etc" / "config.defaults.toml"
 
 
 def _toml_loads(text: str) -> dict:

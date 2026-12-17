@@ -180,11 +180,6 @@ def _require_dict(data: Any, rel: str) -> dict:
     return data
 
 
-def _require_str(data: dict, key: str, rel: str) -> str:
-    v = data.get(key)
-    if not isinstance(v, str):
-        raise SchemaViolation(f"{rel}: missing string field {key!r}")
-    return v
 
 
 # --- ticket files: departments/<dept>/tickets/<status>/<id>.json ------

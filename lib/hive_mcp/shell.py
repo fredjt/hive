@@ -137,6 +137,3 @@ def run(
     )
 
 
-def project_root_from_company_dir(company_dir: str) -> str:
-    """Given a COMPANY_DIR path, return its parent (the project root)."""
-    return str(Path(company_dir).resolve().parent)
