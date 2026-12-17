@@ -33,6 +33,7 @@ from hive_state.rounds import (  # noqa: F401
     round_archive,
     round_close,
     round_get,
+    round_reconcile,
 )
 from hive_state.tickets import (  # noqa: F401
     MoveDenied,

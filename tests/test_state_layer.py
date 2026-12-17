@@ -706,3 +706,148 @@ class TestProviderDedup:
         assert ("llm_providers" in (r.stderr + r.stdout)
                 or "mcp_http" in (r.stderr + r.stdout)), \
             f"error must name the missing module: {r.stderr[:300]}"
+
+
+# ── round reconcile (ghost cleanup, field run 2026-12-17) ──────────
+
+class TestRoundReconcile:
+    """round_reconcile flips 'running' entries whose spawn is provably
+    gone (a runner restart or crash orphans them — the close call never
+    lands) and leaves live, fresh, or terminal entries untouched."""
+
+    @staticmethod
+    def _entries(company: Path) -> list[dict]:
+        return json.loads(
+            (company / "rounds" / "current-round.json").read_text())["entries"]
+
+    @staticmethod
+    def _backdate(company: Path, idx: int, hours: float) -> None:
+        import datetime
+        p = company / "rounds" / "current-round.json"
+        d = json.loads(p.read_text())
+        ts = (datetime.datetime.now(datetime.timezone.utc)
+              - datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        d["entries"][idx]["started_at"] = ts
+        d["entries"][idx]["queued_at"] = ts
+        p.write_text(json.dumps(d))
+
+    @staticmethod
+    def _write_active(company: Path, spawn_id: str, ticket: str,
+                      agent: str, pid: int) -> None:
+        import datetime
+        d = company / "logs" / "active"
+        d.mkdir(parents=True, exist_ok=True)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        (d / f"{spawn_id}.json").write_text(json.dumps({
+            "id": spawn_id, "spawn_id": spawn_id, "stream_file": "",
+            "agent": agent, "dept": "legal", "role": "IC-Admin",
+            "ticket": ticket,
+            "started_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "started_ts": now.timestamp(),
+            "pid": pid,
+        }))
+
+    @staticmethod
+    def _append_running(company: Path, ticket: str,
+                        agent: str = "ic-admin") -> None:
+        r = run_state("round-append", "--stage", "tdd-red", "--agent", agent,
+                      "--dept", "legal", "--role", "IC-Admin",
+                      "--ticket", ticket, "--status", "running",
+                      company_dir=company)
+        assert r.returncode == 0, r.stderr
+
+    def test_stale_ghost_flips_to_failed(self, company):
+        """The field-run shape: a 34h-old running entry, no live spawn."""
+        self._append_running(company, "LEGAL-0001")
+        self._backdate(company, 0, 34)
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        out = parse(r)
+        assert out["ok"] is True
+        assert out["reconciled"] == 1 and out["kept_running"] == 0
+        e = self._entries(company)[0]
+        assert e["status"] == "failed"
+        assert e["ended_at"] is not None
+        assert "reconciled" in (e["skip_reason"] or "")
+        assert e["duration_s"] is not None and e["duration_s"] >= 33 * 3600
+
+    def test_fresh_entry_inside_grace_is_kept(self, company):
+        """A just-appended entry is inside the dispatch-race window."""
+        self._append_running(company, "IT-0001")
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        assert parse(r)["reconciled"] == 0
+        assert self._entries(company)[0]["status"] == "running"
+
+    def test_live_spawn_record_keeps_entry(self, company):
+        """Old entry + live active record (same ticket+agent, live pid)."""
+        self._append_running(company, "IT-0002")
+        self._backdate(company, 0, 34)
+        self._write_active(company, "spawn-x-1", "IT-0002", "ic-admin",
+                           os.getpid())
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        out = parse(r)
+        assert out["reconciled"] == 0 and out["kept_running"] == 1
+        assert out["live_records"] == 1
+        assert self._entries(company)[0]["status"] == "running"
+
+    def test_dead_pid_record_does_not_save_entry(self, company):
+        """An active record whose pid is gone is not a liveness proof."""
+        self._append_running(company, "IT-0003")
+        self._backdate(company, 0, 34)
+        self._write_active(company, "spawn-x-2", "IT-0003", "ic-admin", 0)
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        out = parse(r)
+        assert out["reconciled"] == 1 and out["live_records"] == 0
+        assert self._entries(company)[0]["status"] == "failed"
+
+    def test_duplicate_dispatch_pairs_live_record_with_newest(self, company):
+        """Three duplicate dispatches, one live spawn: the two older
+        entries flip, the newest stays running (the IT-0001 x4 shape)."""
+        for _ in range(3):
+            self._append_running(company, "IT-0001")
+        for idx, h in ((0, 34), (1, 33), (2, 32)):
+            self._backdate(company, idx, h)
+        self._write_active(company, "spawn-x-3", "IT-0001", "ic-admin",
+                           os.getpid())
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        out = parse(r)
+        assert out["reconciled"] == 2 and out["kept_running"] == 1
+        es = self._entries(company)
+        assert es[0]["status"] == "failed"
+        assert es[1]["status"] == "failed"
+        assert es[2]["status"] == "running"
+
+    def test_terminal_entries_untouched(self, company):
+        """done/failed entries are never rewritten, however old."""
+        self._append_running(company, "RD-0001")
+        r = run_state("round-append", "--stage", "tdd-red", "--agent",
+                      "ic-admin", "--dept", "legal", "--role", "IC-Admin",
+                      "--ticket", "RD-0001", "--status", "failed",
+                      company_dir=company)
+        assert r.returncode == 0, r.stderr
+        before = self._entries(company)[0]
+        self._backdate(company, 0, 100)
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        assert parse(r)["reconciled"] == 0
+        after = self._entries(company)[0]
+        assert after["status"] == "failed"
+        assert after["skip_reason"] is None
+        assert normalize_clock(after["ended_at"]) == normalize_clock(
+            before["ended_at"])
+
+    def test_idempotent_no_write_when_nothing_flips(self, company):
+        """A no-op reconcile must not rewrite the file (health runs it
+        every cycle)."""
+        self._append_running(company, "IT-0004")
+        p = company / "rounds" / "current-round.json"
+        mtime_before = p.stat().st_mtime_ns
+        time.sleep(0.01)
+        r = run_state("round-reconcile", company_dir=company)
+        assert r.returncode == 0, r.stderr
+        assert parse(r)["reconciled"] == 0
+        assert p.stat().st_mtime_ns == mtime_before

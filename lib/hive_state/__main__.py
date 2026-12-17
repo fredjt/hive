@@ -30,6 +30,7 @@ from hive_state import (
     round_archive,
     round_close,
     round_get,
+    round_reconcile,
     ticket_approve,
     ticket_archive,
     ticket_bounce,
@@ -112,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("jsonl-append")
     p.add_argument("rel"); p.add_argument("--line", default="")
     p.add_argument("--keep", type=int, default=None)
+    sub.add_parser("round-reconcile")
     sub.add_parser("round-close")
     sub.add_parser("round-archive")
     sub.add_parser("round-get")
@@ -216,6 +218,10 @@ def main(argv: list[str] | None = None) -> int:
             entry = round_append(a.stage, a.agent, a.dept, a.role,
                                          a.ticket, a.status, cd)
             return _emit(True, entry)
+
+        if a.op == "round-reconcile":
+            result = round_reconcile(cd)
+            return _emit(True, result)
 
         if a.op == "round-close":
             round_close(cd)

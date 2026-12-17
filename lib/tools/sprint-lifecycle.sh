@@ -166,6 +166,13 @@ round_entry(){ # kind agent dept role ticket status
 round_archive(){
   hs round-archive >/dev/null 2>&1 || true
 }
+round_reconcile(){ hs round-reconcile >/dev/null 2>&1 || true; }
+# Startup reconcile (ghost cleanup): a previous runner that died
+# mid-wait leaves 'running' round entries that never get closed — the
+# 2026-12-17 field run showed 9 of 10 'running' entries 17-34h old, all
+# dispatched before a runner restart. company-health also reconciles
+# every cycle; this makes the cleanup immediate on each runner start.
+round_reconcile
 # Absolute .company/ path -> company-relative (for hs <op> rel-path args).
 hs_rel(){ local f="$1"; printf '%s\n' "${f#"$COMPANY_DIR"/}"; }
 # ── Helpers ─────────────────────────────────────────────────────────

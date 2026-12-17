@@ -27,6 +27,8 @@ File schema (read by the dashboard round panel)::
 from __future__ import annotations
 
 import datetime
+import json
+import os
 import re
 
 from hive_state.core import (
@@ -181,3 +183,147 @@ def round_archive(company_dir: str | None = None) -> bool:
     atomic_rename(ROUND_REL, HISTORY_DIR + "/" + rid + ".json", company_dir,
                   validate_dst=False)
     return True
+
+
+ACTIVE_REL = "logs/active"
+# Dispatch-race window: the lifecycle appends the running entry BEFORE
+# agent-spawn.sh writes logs/active/<id>.json (worktree setup runs in
+# between), so an entry younger than the grace period is never judged
+# stale no matter what the active dir shows.
+RECONCILE_GRACE_S = 900
+
+
+def _pid_alive(pid) -> bool:
+    """Liveness of an active-spawn record's pid.
+
+    kill(pid, 0) is the portable probe: ProcessLookupError -> dead,
+    PermissionError -> alive (exists, other user). A recycled pid can
+    read as alive; the failure mode is then a ghost surviving one more
+    cycle, never a live spawn being reaped.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _epoch(ts) -> float | None:
+    """ISO 'YYYY-MM-DDTHH:MM:SSZ' -> epoch seconds; None when unparseable."""
+    if not ts:
+        return None
+    try:
+        return datetime.datetime.strptime(
+            str(ts), "%Y-%m-%dT%H:%M:%SZ",
+        ).replace(tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def _live_records(root) -> list[dict]:
+    """Active spawn records (logs/active/*.json) whose pid is alive,
+    newest first."""
+    recs: list[dict] = []
+    active_dir = root / ACTIVE_REL
+    try:
+        files = sorted(active_dir.glob("*.json"))
+    except OSError:
+        return recs
+    for f in files:
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or not _pid_alive(rec.get("pid")):
+            continue
+        recs.append({
+            "ticket": str(rec.get("ticket") or ""),
+            "agent": str(rec.get("agent") or ""),
+            "epoch": _epoch(rec.get("started_at")) or 0.0,
+        })
+    recs.sort(key=lambda r: r["epoch"], reverse=True)
+    return recs
+
+
+def round_reconcile(company_dir: str | None = None,
+                    grace_s: float = RECONCILE_GRACE_S) -> dict:
+    """Flip 'running' entries whose spawn is provably gone.
+
+    Ghost pattern (field run 2026-12-17, hive-test): the lifecycle
+    appends a running entry, then dies or restarts before the spawn
+    finishes — the done/failed close never lands, and the entry reads
+    'running' on the Rounds panel forever. Nine of the ten 'running'
+    entries at diagnosis were 17-34h old, every one dispatched before
+    a runner restart.
+
+    Liveness source of truth: logs/active/<spawn>.json — agent-spawn.sh
+    writes ticket/agent/pid/started_ts there and removes the record on
+    any trap-able exit; company-health reaps dead-pid records each
+    cycle. An entry is stale when NO live record matches it and it is
+    older than grace_s (the append -> spawn-file race window).
+
+    Matching is greedy newest-entry-first on ticket+agent; a record may
+    not predate its entry (a spawn always starts after the entry is
+    appended). Duplicate dispatches of one ticket pair the live record
+    with the NEWEST entry, leaving older duplicates eligible — exactly
+    the IT-0001 tdd-green x4 shape from the field run.
+
+    Stale entries flip to 'failed' with duration_s filled from
+    started_at and a skip_reason naming the reconcile (the dashboard
+    already renders both). Idempotent, and safe beside round_append:
+    same per-file flock, same atomic write. Writes only when something
+    flipped, so a no-op cycle never touches the file.
+    """
+    root = company_root(company_dir)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_ts = now.timestamp()
+    with locked(root, ROUND_REL):
+        data = _ensure(read_json(ROUND_REL, company_dir), company_dir)
+        entries = data.get("entries") or []
+        live = _live_records(root)
+        claimed = [False] * len(live)
+        flipped = 0
+        kept = 0
+        for i in range(len(entries) - 1, -1, -1):
+            e = entries[i]
+            if e.get("status") != "running":
+                continue
+            e_ts = _epoch(e.get("started_at"))
+            paired = False
+            for j, r in enumerate(live):
+                if claimed[j] or r["ticket"] != (e.get("ticket") or "") \
+                        or r["agent"] != (e.get("agent") or ""):
+                    continue
+                if e_ts is not None and r["epoch"] < e_ts:
+                    continue
+                claimed[j] = True
+                paired = True
+                break
+            if paired:
+                kept += 1
+                continue
+            age = (now_ts - e_ts) if e_ts is not None else float("inf")
+            if age <= grace_s:
+                kept += 1  # inside the dispatch-race window: hands off
+                continue
+            e["status"] = "failed"
+            e["ended_at"] = now_iso
+            e["duration_s"] = int(age) if age != float("inf") else None
+            e["skip_reason"] = ("reconciled: no live spawn "
+                                "(orphaned by runner restart/crash)")
+            flipped += 1
+        if flipped:
+            _write(root, ROUND_REL, data)
+    return {"reconciled": flipped, "kept_running": kept,
+            "live_records": len(live)}

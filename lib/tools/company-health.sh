@@ -537,6 +537,12 @@ PYEOF
   # 2. Cleanup stale active spawn records
   cleanup_active_spawns
 
+  # 2b. Reconcile ghost round entries — 'running' rows whose spawn is
+  # provably gone (a runner restart or crash orphans them; the close
+  # call never lands). Same state-layer op the lifecycle runs at
+  # startup; idempotent under the per-file flock.
+  hs --company-dir "$COMPANY_DIR" round-reconcile >/dev/null 2>&1 || true
+
   # 3. Check heartbeat freshness
   check_heartbeat
 
