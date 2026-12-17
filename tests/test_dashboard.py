@@ -3558,6 +3558,13 @@ class TestSseSpawnRegistry:
             "llm-models.sh directly — no MCP hop, ships via hive restart)")
         assert (root / 'lib' / 'tools' / 'llm-models.sh').is_file(), (
             "the llm-models.sh bridge script must exist")
+        # global thinking dropdown: per-role thinking is not a selectable
+        # mode (the per-role table below has its own dropdowns); the ''
+        # state survives as a hidden option (a reset, not a choice)
+        assert "' hidden':" in content, (
+            "the thinking select must render the hidden '' default option")
+        assert "'(default)'" in content and "'(inherit: global)'" in content, (
+            "the thinking selects' default/inherit labels")
 
     def test_config_and_brief_panel_contracts(self):
         content = _spa_text()

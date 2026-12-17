@@ -56,3 +56,6 @@ RELEASE_GOALS.md
 
 # Local test scratch (suite logs, cut receipts) — never committed
 .scratch/
+
+# synced .company snapshot from the laptop — workspace only
+remote/
