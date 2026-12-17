@@ -576,11 +576,22 @@ if [ -z "$GATE_FAIL" ] && [ "$GATE_REQUIRE_SECURITY" = "true" ]; then
     # the shell's errexit (the original `if SEC_OUT=$(...)` shape).
     SEC_RC=0
     SEC_OUT=$(bash -c "$SEC_CMD" 2>&1) || SEC_RC=$?
-    if [ "$SEC_RC" = "0" ]; then
+    # The exit code alone is not trustworthy: the field box's bandit build
+    # (py3.16, 2026-12-17) exits 0 despite reporting "High: 4". Count
+    # Undefined/Medium/High findings from the report as well. Stacks that
+    # don't emit that summary get SEC_HITS=0 — rc rules, behavior unchanged.
+    SEC_HITS=$(printf '%s\n' "$SEC_OUT" | grep -cE '^[[:space:]]*(Undefined|Medium|High):[[:space:]]*[1-9]' || true)
+    if [ "$SEC_RC" = "0" ] && [ "$SEC_HITS" = "0" ]; then
       record_gate "$TID" "security-clean" "pass" "no high-severity vulnerabilities"
       log "  PASS security-clean: clean"
     else
-      SEC_FAIL_DETAIL=$(echo "$SEC_OUT" | head -3)
+      # Filter the tool's INFO log noise: bandit prints profile-loading
+      # "[main] INFO" lines to stderr, and the raw head -3 showed only
+      # those, so a bounced agent got an unactionable reason forever
+      # (IT-0001 bounced ~20x on "profile include tests: None"). Real
+      # findings or a traceback surface first instead; if the output was
+      # all INFO noise, the blank-detail fallback below still covers it.
+      SEC_FAIL_DETAIL=$(printf '%s\n' "$SEC_OUT" | grep -vE '^\[main\][[:space:]]+INFO' | head -3)
       # A FAIL detail is never blank: an audit that exits non-zero with no
       # output (crash, missing binary, wiped stderr) must still tell the
       # operator why the ticket bounced.

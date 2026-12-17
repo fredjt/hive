@@ -50,7 +50,7 @@ case "$ACTION" in
           # FAIL detail. Suppressing stderr turned a crashing bandit into
           # a blank 'FAIL security-clean:' — an un-actionable bounce (the
           # 2026-12-14 field run's IT-0001).
-          echo "cd $qwt && bandit -r -f txt -ll -ll ."
+          echo "cd $qwt && bandit -r -f txt -ll ."  # single -ll: the duplicated flag crashes newer bandit builds (IndexError in severity parsing, seen on the 2026-12-17 field box)
         elif command -v pip-audit >/dev/null; then
           echo "cd $qwt && pip-audit --disable-pip"
         fi
