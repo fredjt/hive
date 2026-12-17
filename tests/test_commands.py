@@ -4196,3 +4196,74 @@ class TestChatChannels:
         d = json.loads(self._cli(tmp_path, str(tmp_path / ".company"),
                                  "chat", "channels", "--json").stdout)
         assert d["data"]["channels"] == []
+
+
+class TestLlmModels:
+    """`hive llm models` — the source of the Config tab's model dropdown.
+
+    A stub OpenAI-shaped endpoint (threaded http.server) stands in for
+    llama.cpp/vLLM/unsloth: the command must sort and dedupe the IDs,
+    shape the JSON the dashboard forwards, honor the --section
+    verification overlay, and fail cleanly (ok:false, rc 1) on a dead
+    endpoint instead of raising.
+    """
+
+    @staticmethod
+    def _stub_server(models, path='/v1/models'):
+        import http.server
+        import threading
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                assert self.path.endswith('/models'), self.path
+                body = json.dumps({"data": [{"id": m} for m in models]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    @staticmethod
+    def _run(tmp_path, *extra):
+        env = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parent.parent / 'lib'),
+               'HOME': str(tmp_path), 'HIVE_API_STYLE': 'openai'}
+        for k in ('HIVE_PROVIDER', 'HIVE_API_BASE', 'HIVE_MODEL'):
+            env.pop(k, None)
+        return subprocess.run(
+            [sys.executable, '-m', 'hive_cli.main', 'llm', 'models', *extra, '--json'],
+            capture_output=True, text=True, timeout=30, env=env)
+
+    def test_lists_sorts_and_dedupes_models(self, tmp_path):
+        srv = self._stub_server(['qwen3-27b', 'llama-3.1-8b', 'qwen3-27b'])
+        r = self._run(tmp_path, '--base-url', f'http://127.0.0.1:{srv.server_address[1]}/v1')
+        srv.shutdown()
+        assert r.returncode == 0, r.stderr
+        d = json.loads(r.stdout)
+        assert d['ok'] is True
+        assert d['models'] == ['llama-3.1-8b', 'qwen3-27b']  # sorted + deduped
+        assert d['count'] == 2
+
+    def test_verification_section_overlays_base_url(self, tmp_path):
+        srv = self._stub_server(['verif-only-model'])
+        cfg_dir = tmp_path / '.config' / 'hive'
+        cfg_dir.mkdir(parents=True)
+        (cfg_dir / 'config.toml').write_text(
+            f'[verification]\nbase_url = "http://127.0.0.1:{srv.server_address[1]}/v1"\n')
+        r = self._run(tmp_path, '--section', 'verification')
+        srv.shutdown()
+        assert r.returncode == 0, r.stderr
+        d = json.loads(r.stdout)
+        assert d['models'] == ['verif-only-model']
+
+    def test_dead_endpoint_fails_clean(self, tmp_path):
+        r = self._run(tmp_path, '--base-url', 'http://127.0.0.1:1/v1')
+        assert r.returncode == 1
+        d = json.loads(r.stdout)
+        assert d['ok'] is False and d['error']

@@ -210,9 +210,109 @@ def _usage_log_path(cd: Path) -> Path | None:
     return None
 
 
+def _models(args) -> int:
+    """List the model IDs the configured endpoint advertises (GET /models).
+
+    Same resolver path as `llm test` (llm_providers.resolve + its wire
+    builders), so what the Config tab offers is what the harness would
+    talk to. --section verification overlays the [verification] endpoint
+    fields (empty = inherit the main one); --base-url / --api-key /
+    --api-style override everything for probing a config that has not
+    been saved yet — the dashboard's Config tab passes the just-typed
+    values through POST /api/config/models.
+    """
+    import json as _json
+    import urllib.error
+    import urllib.request
+    from hive_paths import core_dir
+    core = core_dir()
+    if str(core) not in sys.path:
+        sys.path.insert(0, str(core))
+    import llm_providers
+
+    env = dict(os.environ)
+    resolved = llm_providers.resolve(env=env)
+    base_url = resolved.base_url
+    api_style = resolved.api_style
+    api_key = resolved.api_key
+    provider = resolved.provider
+
+    if (getattr(args, "section", "") or "") == "verification":
+        try:
+            vcfg = llm_providers.load_config(None, env=env).get("verification", {}) or {}
+        except Exception:
+            vcfg = {}
+        for k in ("base_url", "api_style", "api_key"):
+            v = str(vcfg.get(k) or "").strip()
+            if v:
+                if k == "base_url":
+                    base_url = v
+                elif k == "api_style":
+                    api_style = v
+                else:
+                    api_key = v
+    if (getattr(args, "base_url", "") or "").strip():
+        base_url = args.base_url.strip()
+    if (getattr(args, "api_style", "") or "").strip():
+        api_style = args.api_style.strip()
+    if (getattr(args, "api_key", "") or "").strip():
+        api_key = args.api_key.strip()
+
+    def fail(msg: str) -> int:
+        if getattr(args, "json", False):
+            print(_json.dumps({"ok": False, "error": msg}))
+        else:
+            print(f"llm models: {msg}", file=sys.stderr)
+        return 1
+
+    if not base_url:
+        return fail("no base_url configured — set [llm].base_url first")
+
+    b = base_url.rstrip("/")
+    if api_style == "anthropic":
+        url = (b if b.endswith("/v1") else b + "/v1") + "/models"
+    else:
+        url = b + "/models"  # openai dialect (and the generic probe)
+    headers = llm_providers.build_headers(api_style, api_key, provider=provider)
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = _json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        return fail(f"HTTP {e.code} from {url}")
+    except Exception as e:  # URLError, timeout, decode — one shape out
+        return fail(f"{url} unreachable: {e}")
+
+    models = []
+    if isinstance(data, dict):
+        for m in data.get("data") or []:          # openai + anthropic shape
+            if isinstance(m, dict) and m.get("id"):
+                models.append(str(m["id"]))
+        for m in data.get("models") or []:        # gemini shape
+            if isinstance(m, dict) and m.get("name"):
+                models.append(str(m["name"]).split("/", 1)[-1])
+    elif isinstance(data, list):
+        for m in data:
+            if isinstance(m, str):
+                models.append(m)
+    models = sorted(dict.fromkeys(models))
+    if getattr(args, "json", False):
+        print(_json.dumps({"ok": True, "models": models,
+                           "base_url": base_url, "count": len(models)}))
+    else:
+        for m in models:
+            print(m)
+        if not models:
+            print("llm models: endpoint reachable but advertised no models"
+                  " — you can still type a model name", file=sys.stderr)
+    return 0
+
+
 def handle(args) -> int:
     if args.action == "test":
         return _save_llm_test(_llm_test())
+    if args.action == "models":
+        return _models(args)
     cd = _company_dir()
     log_path = _usage_log_path(cd)
     if log_path is None and not cd.is_dir():

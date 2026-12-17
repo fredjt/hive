@@ -385,3 +385,9 @@ a{color:#58a6ff;text-decoration:none}
 .cfg-role-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#8b949e;min-width:0}
 .cfg-rname{font-weight:600;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cfg-role-row select{background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:12px;padding:3px 6px;font-family:inherit;flex:none}
+
+/* Config: model dropdown combo + fetch status (0.25) */
+.cfg-modelrow{display:flex;gap:6px;align-items:center;}
+.cfg-modelrow input{flex:1;min-width:0;}
+.cfg-fetchbtn{white-space:nowrap;flex-shrink:0;}
+.cfg-fetchstatus{display:block;font-size:11px;margin-top:3px;color:#8b949e;}

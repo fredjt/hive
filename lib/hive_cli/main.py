@@ -296,6 +296,16 @@ def _add_llm(sub) -> None:
     pt = sp.add_parser("tail", help="Tail recent LLM calls")
     pt.add_argument("-n", type=int, default=20, help="number of recent calls to show")
     sp.add_parser("test", help="One-shot round trip through the configured endpoint (B1)")
+    md = sp.add_parser("models", help="List model IDs the configured endpoint advertises")
+    md.add_argument("--section", default="", choices=["", "verification"],
+                    help="verification: overlay [verification] endpoint fields (empty = inherit)")
+    md.add_argument("--base-url", default="",
+                    help="probe this endpoint instead of the configured one")
+    md.add_argument("--api-key", default="",
+                    help="probe with this key (the Config tab passes a just-typed key)")
+    md.add_argument("--api-style", default="",
+                    help="wire dialect override: openai | anthropic | gemini")
+    md.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(_handler=llm.handle)
 
 

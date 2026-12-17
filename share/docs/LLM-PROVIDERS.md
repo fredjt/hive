@@ -128,3 +128,23 @@ The Config tab's **Thinking per role** dropdowns write the `[thinking]` config s
 ### The `[verification]` profile — a separate LLM layer for verification
 
 Verification can run a different provider, model, endpoint and thinking level than everyone else: the `[verification]` config section (dashboard Config tab → **Verification overrides** group) carries `provider`, `model`, `base_url`, `api_key`, `api_style`, `thinking` and `max_turns`. Non-empty fields override the default `[llm]`/`[runtime]` layer for verification agents only; empty fields inherit, so a partial profile (e.g. just `model` + `thinking`) carries the rest over — the default/verification thinking split is any combination (`high`/`low`, `low`/`off`, …). Model precedence: `HIVE_VERIFICATION_MODEL` env > `[verification].model` > legacy `[llm].verification_model`. `agent-spawn.sh` exports the profile's endpoint fields as `HIVE_*` env (the harness resolver already ranks env above config); `max_turns` (0 = inherit) applies to verification agents through `_resolve_max_turns`. No other agent reads the section.
+
+
+## Listing available models
+
+`hive llm models` asks the configured endpoint which models it serves
+(`GET {base_url}/models`, same resolver path as `llm test`) and prints
+one ID per line (`--json` for the machine shape). Flags:
+
+- `--section verification` — probe the `[verification]` endpoint (empty
+  fields inherit the main connection, same precedence as agent spawns)
+- `--base-url URL` / `--api-key KEY` / `--api-style STYLE` — probe a
+  config that has not been saved yet
+
+The dashboard's Config tab uses this through `POST /api/config/models`
+(the dashboard spawns `lib/tools/llm-models.sh` directly — no MCP hop):
+the model field is a dropdown of the endpoint's advertised IDs, and it
+stays freely typeable because backends like Unsloth download and serve
+models they do not advertise. Provider and api_style are dropdowns; a
+saved value outside the known list still renders (marked custom) so a
+working config is never silently changed.

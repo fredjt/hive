@@ -3527,6 +3527,38 @@ class TestSseSpawnRegistry:
             "the GitHub page must listen for the gh-change event so a "
             "synced PR/issue refreshes without navigation")
 
+    def test_config_dropdowns_and_model_fetch_pins(self):
+        """0.25: the OpenClaw-avoidance pins — closed vocabularies are
+        dropdowns (provider, api_style), the model field is a
+        datalist-backed input with a Load models button, and the fetch
+        path is wired end to end (cfgLoadModels -> POST /api/config/
+        models -> llm-models.sh -> `hive llm models`)."""
+        content = _spa_text()
+        # provider + api_style are selects, never open text boxes
+        assert "'llm','llm.provider','provider','select'" in content, (
+            "provider must be a dropdown (known providers + custom-value "
+            "injection so a working config never silently changes)")
+        assert "'llm','llm.api_style','api_style','select'" in content, (
+            "api_style must be a dropdown (auto/openai/anthropic/gemini)")
+        assert ("'verification','verification.api_style',"
+                "'verification api_style','select'") in content
+        # the model field keeps its data-cfgkey contract (the save scan
+        # is untouched) while gaining the datalist + fetch button
+        assert 'cfg-models-' in content and 'Load models' in content, (
+            "model field needs the datalist dropdown + Load models button")
+        assert 'async function cfgLoadModels' in content
+        assert 'async function cfgAutoModels' in content
+        assert 'list="cfg-models-' in content, (
+            "the model input must carry the datalist reference")
+        # server side: the route + the bridge script it spawns
+        root = Path(__file__).resolve().parent.parent
+        h = (root / 'lib' / 'dashboard' / 'api' / 'handlers.js').read_text()
+        assert "parts[1] === 'models'" in h, (
+            "POST /api/config/models route must exist (dashboard spawns "
+            "llm-models.sh directly — no MCP hop, ships via hive restart)")
+        assert (root / 'lib' / 'tools' / 'llm-models.sh').is_file(), (
+            "the llm-models.sh bridge script must exist")
+
     def test_config_and_brief_panel_contracts(self):
         content = _spa_text()
         # 0.24: the Config panel is the LIVE settings adjuster (editable

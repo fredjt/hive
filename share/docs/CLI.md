@@ -274,6 +274,7 @@ hive config set tdd.applies_to_agents 'ic-engineer, ic-infra'   # same result
 hive llm stats                   # windowed call/token/cost totals (--window 24h|1h|7d|all)
 hive llm tail [N]                # tail recent LLM calls
 hive llm test                    # one-shot round trip through the configured endpoint
+hive llm models                  # list model IDs the endpoint advertises (--section verification, --base-url, --json)
 ```
 
 The command a human runs when the company misbehaves names its states
