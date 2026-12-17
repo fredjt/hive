@@ -99,6 +99,19 @@ case "$NEW_STATUS" in
       : # merge conflict: "Rolled back ..." was printed by the side-effects
     else
       echo "Moved $TICKET_ID: $FROM_STATUS -> done (branch: ${GIT_BRANCH:-none}, commit: ${GIT_COMMIT_SHORT:-none})"
+      # Merge-before-done observability (field run 2026-12-17): a code
+      # ticket that reaches done with its branch still unmerged is
+      # orphaned — main never receives the work. The done merge
+      # side-effect now covers opt-in-OFF companies (local merge) and
+      # conflicts roll back through the state layer; this post-check
+      # names any residual orphan loudly instead of letting it pass in
+      # silence.
+      if [ -n "${GIT_BRANCH:-}" ] \
+         && git -C "$PROJECT_ROOT" rev-parse --verify main >/dev/null 2>&1 \
+         && git -C "$PROJECT_ROOT" rev-parse --verify "$GIT_BRANCH" >/dev/null 2>&1 \
+         && ! git -C "$PROJECT_ROOT" merge-base --is-ancestor "$GIT_BRANCH" main 2>/dev/null; then
+        echo "⚠️ ORPHAN WARNING: $TICKET_ID is done but $GIT_BRANCH is not merged into main — code will not ship; merge it or re-file the ticket"
+      fi
     fi
     ;;
   *)

@@ -61,7 +61,14 @@ hive_pr_side_effects() {
       # merge the branch into PROJ_ROOT's checked-out branch (main) with
       # --no-ff; a conflict rolls back through the same state-layer path
       # the gh conflict uses.
-      if ! git -C "$PROJ_ROOT" remote get-url origin >/dev/null 2>&1; then
+      # Local merge whenever the gh path cannot deliver: no origin at
+      # all, OR a github origin with push/PR opt-in OFF. Field run
+      # 2026-12-17 (hive-test): gh-pr-open/merge exited at the no-opt-in
+      # gate, tickets still moved to done, and their branches were
+      # orphaned (main never received the work; the merger then deleted
+      # the local branches). Same --no-ff merge, same conflict rollback.
+      if ! git -C "$PROJ_ROOT" remote get-url origin >/dev/null 2>&1 \
+         || [ ! -f "${COMPANY_DIR:-$PROJ_ROOT/.company}/push-enabled" ]; then
         if ! git -C "$PROJ_ROOT" rev-parse --verify "feature/$TICKET_ID" >/dev/null 2>&1; then
           echo "[$(date -u +%FT%TZ)] $TICKET_ID: no branch feature/$TICKET_ID; local merge skipped (no remote)" \
             >> "$PR_LOG_DIR/local-merge.log" 2>&1
@@ -74,7 +81,7 @@ hive_pr_side_effects() {
           >> "$PR_LOG_DIR/local-merge.log"
         if [ "$LMERGE_RC" = "0" ]; then
           bash "$SCRIPT_DIR/ticket-comment.sh" "$DEPT" "$TICKET_ID" "ticket-move" \
-            "✅ Local merge on done — feature/${TICKET_ID} → main (no remote configured)." \
+            "✅ Local merge on done — feature/${TICKET_ID} → main (PR path unavailable: no remote or push opt-in off)." \
             2>/dev/null || true
         elif printf '%s' "$LMERGE_OUT" | grep -q 'CONFLICT'; then
           echo "[ticket-move] local merge conflict for $TICKET_ID; rolling back to in-progress." >&2
