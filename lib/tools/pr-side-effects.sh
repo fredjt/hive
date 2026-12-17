@@ -36,7 +36,13 @@ hive_pr_side_effects() {
       if [ -n "$PR_NUM" ]; then
         echo "PR opened: #$PR_NUM"
       else
-        echo "PR ready for review (no number)"
+        # Field run 2026-12-17 (hive-test): the reason (e.g. "no-opt-in:
+        # pushes/PRs disabled for this company") used to die in
+        # logs/gh-pr-open.log while the pipeline logged a bare "no number"
+        # and marched on to done + branch deletion. Surface the first
+        # non-blank output line here so the main log shows WHY.
+        _pr_reason=$(printf '%s\n' "$PR_OPEN_OUT" | grep -vE '^[[:space:]]*$' | head -1)
+        echo "PR ready for review (no number)${_pr_reason:+ — $_pr_reason}"
       fi
       ;;
     close)

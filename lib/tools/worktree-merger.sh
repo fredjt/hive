@@ -121,6 +121,7 @@ PR_OPENED=0
 WT_REMOVED=0
 WT_KEPT=0
 LOCAL_MERGED=0
+UNMERGED=0
 FAILED=0
 
 SKIPPED=0
@@ -152,16 +153,57 @@ flush_entry() {
       WT_KEPT=$((WT_KEPT + 1))
       return 0
     fi
-    if [ "$HAS_REMOTE" -eq 1 ]; then
-      # Verification IC already merged the PR. Just clean up the worktree.
+    # Field run 2026-12-17 (hive-test): the old code below assumed "the
+    # verification IC already merged the PR" whenever a remote existed and
+    # ran worktree remove + branch -D on UNMERGED branches. The PR path is
+    # opt-in gated ('hive gh push enable' had never been run), so no PR
+    # ever existed, every done ticket's branch was destroyed (only branches
+    # a stray push had copied to origin survived), and main never received
+    # any work. Never delete on assumption: the branch tip must actually
+    # be an ancestor of origin/main before cleanup.
+    if [ "$HAS_REMOTE" -eq 1 ] &&
+       git -C "$PROJECT_ROOT" merge-base --is-ancestor "$BRANCH" origin/main 2>/dev/null; then
+      # Branch tip is in origin/main — the merge really happened. Clean up.
       if [ "$DRY_RUN" = true ]; then
         log "[dry-run] Would remove worktree for $TID"
       else
-        log "Removing worktree for done ticket $TID"
+        log "Removing worktree for done ticket $TID (branch merged into origin/main)"
         git -C "$PROJECT_ROOT" worktree remove "$WT_PATH" --force >/dev/null 2>&1 \
           && WT_REMOVED=$((WT_REMOVED + 1))
         git -C "$PROJECT_ROOT" branch -D "$BRANCH" >/dev/null 2>&1 || true
       fi
+    elif [ "$HAS_REMOTE" -eq 1 ] &&
+         [ ! -f "${COMPANY_DIR:-$PROJECT_ROOT/.company}/push-enabled" ]; then
+      # Remote configured but push/PR opt-in is OFF: the PR path is dead
+      # (gh-pr-open returns no-opt-in), so local merge is the ONLY delivery
+      # path. Do it ourselves — same semantics as the no-remote fallback.
+      if [ "$DRY_RUN" = true ]; then
+        log "[dry-run] Would local-merge $TID (remote set, push opt-in off)"
+      else
+        log "Local-merging $TID (remote set but push/PR opt-in off — run 'hive gh push enable' to use PRs instead)"
+        if merge_out=$(bash "$SCRIPT_DIR/git-worktree.sh" merge "$TID" "$PROJECT_ROOT" 2>&1); then
+          LOCAL_MERGED=$((LOCAL_MERGED + 1))
+        else
+          _reason=$(printf '%s\n' "$merge_out" \
+            | grep -iE "error|fatal|untracked|abort|conflict" \
+            | head -2 | tr '\n' ' ')
+          [ -n "$_reason" ] || _reason=$(printf '%s\n' "$merge_out" \
+            | grep -vE '^[[:space:]]*$' | tail -2 | tr '\n' ' ')
+          logfail "  FAILED: $TID (manual review needed): ${_reason:-<no output from git-worktree.sh merge>}"
+          FAILED=$((FAILED + 1))
+        fi
+      fi
+    elif [ "$HAS_REMOTE" -eq 1 ]; then
+      # Opt-in ON but the branch is NOT in origin/main: the PR was never
+      # merged (the per-cycle fetch at the top keeps origin/main fresh; a
+      # ref still lacking the tip means unmerged — or GitHub merged it
+      # after the fetch, and the next cycle cleans up). Keep worktree and
+      # branch and say so loudly; deleting here is what destroyed a field
+      # run's work.
+      log "UNMERGED done ticket $TID — branch not in origin/main, push opt-in is ON; keeping worktree+branch (verification IC / manual merge needed)"
+      UNMERGED=$((UNMERGED + 1))
+      WT_KEPT=$((WT_KEPT + 1))
+      return 0
     else
       # Local-only fallback: do the merge ourselves.
       if [ "$DRY_RUN" = true ]; then

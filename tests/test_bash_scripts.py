@@ -3671,3 +3671,138 @@ def test_sprint_lifecycle_admin_rework_carries_gate_feedback():
     start = content.index('PROMPT="$(load_agent_prompt "$SKILL_DIR/lib/agents/ic-admin.md")')
     admin_block = content[start:content.index('agent-spawn.sh" -- "$PROMPT"', start)]
     assert "$REWORK_HINT" in admin_block
+
+
+class TestMergerUnmergedDoneGuard:
+    """Field run 2026-12-17 (hive-test): the PR path is opt-in gated
+    ('hive gh push enable') and the gate had never been opened, yet
+    worktree-merger deleted done-ticket branches on the assumption "the
+    verification IC already merged the PR" — unmerged code was destroyed
+    and main never received any work while the sprint burned ~190 agent
+    runs. Guard: never delete unless the branch tip is an ancestor of
+    origin/main; with push opt-in OFF local merge is the delivery path;
+    with opt-in ON but unmerged, keep and log loudly."""
+
+    def _repo(self, tmp_path, ticket="T-9", remote=True, optin=False):
+        import subprocess
+        proj = tmp_path / "proj"
+        done_dir = proj / ".company" / "departments" / "it" / "tickets" / "done"
+        done_dir.mkdir(parents=True)
+        # Real companies always have logs/ (the merger appends its log
+        # there); without it the log redirect kills the run mid-cycle.
+        (proj / ".company" / "logs").mkdir(parents=True, exist_ok=True)
+
+        def run(*a):
+            return subprocess.run(list(a), capture_output=True, text=True, timeout=60)
+
+        run("git", "init", "-q", "-b", "main", str(proj))
+        run("git", "-C", str(proj), "config", "user.email", "t@t.t")
+        run("git", "-C", str(proj), "config", "user.name", "t")
+        (proj / "README.md").write_text("init\n")
+        run("git", "-C", str(proj), "add", "-A")
+        run("git", "-C", str(proj), "commit", "-qm", "init")
+        run("git", "-C", str(proj), "branch", f"feature/{ticket}", "main")
+        wt = proj / ".worktrees" / ticket
+        run("git", "-C", str(proj), "worktree", "add", "-q", str(wt), f"feature/{ticket}")
+        (wt / "code.py").write_text("print('work')\n")
+        run("git", "-C", str(wt), "add", "-A")
+        run("git", "-C", str(wt), "commit", "-qm", f"[TDD-GREEN] {ticket}: real work")
+        (done_dir / f"{ticket}.json").write_text('{"id": "%s", "status": "done"}' % ticket)
+        if remote:
+            origin = tmp_path / "origin.git"
+            run("git", "init", "-q", "--bare", str(origin))
+            # GitHub-shaped URL so the merger's gh_remote_ok passes (it
+            # keys on github.com, not mere remote presence); insteadOf
+            # rewrites every network op to the local bare repo — no test
+            # ever touches the network.
+            gh_url = "https://github.com/fredjt/hive-test-fixture.git"
+            run("git", "-C", str(proj), "remote", "add", "origin", gh_url)
+            # pushInsteadOf (NOT insteadOf — that rewrites `remote get-url`
+            # too, and gh_remote_ok keys on the returned URL still looking
+            # like github.com). Pushes land on the local bare repo; the
+            # no-test-touches-network invariant holds as long as nothing
+            # FETCHES this remote (see the merger's fetch usage).
+            run("git", "-C", str(proj), "config", "--add",
+                f"url.{origin}.pushInsteadOf", gh_url)
+        if optin:
+            (proj / ".company" / "push-enabled").write_text("test opt-in\n")
+        return proj, run
+
+    def _run_merger(self, proj):
+        import os
+        import subprocess
+        from pathlib import Path
+        install = Path(__file__).resolve().parent.parent
+        # Dead proxy: the merger's per-cycle `fetch origin main` would
+        # otherwise dial github.com (pushInsteadOf does not rewrite fetch).
+        # Connection-refused on 127.0.0.1:9 is instant and the merger
+        # guards the fetch with `|| true`.
+        env = {**os.environ, "COMPANY_DIR": str(proj / ".company"),
+               "HIVE_INSTALL_DIR": str(install),
+               "http_proxy": "http://127.0.0.1:9",
+               "https_proxy": "http://127.0.0.1:9"}
+        return subprocess.run(
+            ["bash", str(install / "lib" / "tools" / "worktree-merger.sh"), str(proj)],
+            capture_output=True, text=True, timeout=120, env=env, cwd=str(proj))
+
+    def test_optin_off_local_merges_instead_of_deleting(self, tmp_path):
+        proj, run = self._repo(tmp_path, remote=True, optin=False)
+        r = self._run_merger(proj)
+        main_log = run("git", "-C", str(proj), "log", "--oneline", "main").stdout
+        assert "real work" in main_log, (
+            "done ticket's commit never reached main: "
+            f"stdout={r.stdout!r} stderr={r.stderr!r}")
+
+    def test_optin_on_unmerged_keeps_branch_and_worktree(self, tmp_path):
+        proj, run = self._repo(tmp_path, remote=True, optin=True)
+        r = self._run_merger(proj)
+        assert run("git", "-C", str(proj), "rev-parse", "--verify",
+                   "feature/T-9").returncode == 0, \
+            "branch deleted although it is not in origin/main"
+        assert (proj / ".worktrees" / "T-9").exists(), \
+            "worktree removed although unmerged"
+        out = r.stdout
+        log_file = proj / ".company" / "logs" / "worktree-merger.log"
+        if log_file.exists():
+            out = out + log_file.read_text()
+        assert "UNMERGED" in out, f"no loud UNMERGED log: stdout={r.stdout!r}"
+
+    def test_merged_branch_is_cleaned_up(self, tmp_path):
+        proj, run = self._repo(tmp_path, remote=True, optin=True)
+        tip = run("git", "-C", str(proj), "rev-parse", "feature/T-9").stdout.strip()
+        # Publish the tip as origin's main (rewritten to the bare repo) so
+        # the guard sees a merged branch whether or not the merger fetches;
+        # update-ref covers the no-fetch case.
+        run("git", "-C", str(proj), "push", "-q", "origin",
+            "feature/T-9:refs/heads/main")
+        run("git", "-C", str(proj), "update-ref", "refs/remotes/origin/main", tip)
+        r = self._run_merger(proj)
+        assert run("git", "-C", str(proj), "rev-parse", "--verify",
+                   "feature/T-9").returncode != 0, \
+            f"merged branch survived cleanup: stdout={r.stdout!r}"
+        assert not (proj / ".worktrees" / "T-9").exists(), \
+            "merged worktree survived cleanup"
+
+    def test_pr_open_no_number_carries_reason(self, tmp_path):
+        import os
+        import subprocess
+        from pathlib import Path
+        proj, _run = self._repo(tmp_path, remote=True, optin=False)
+        install = Path(__file__).resolve().parent.parent
+        env = {**os.environ, "COMPANY_DIR": str(proj / ".company"),
+               "http_proxy": "http://127.0.0.1:9",
+               "https_proxy": "http://127.0.0.1:9"}
+        script = (f'source "{install}/lib/tools/pr-side-effects.sh"; '
+                  f'hive_pr_side_effects open it T-9 "r" "c" "a" "{proj}"')
+        r = subprocess.run(["bash", "-c", script], capture_output=True,
+                           text=True, timeout=60, env=env, cwd=str(proj))
+        assert "no number" in r.stdout, r.stdout + r.stderr
+        # The reason must surface; WHICH guard fires depends on the
+        # environment (a box with no gh auth hits no-auth before the
+        # opt-in gate; the laptop has gh authed but no push-enabled
+        # marker, so it hits no-opt-in). Either way the line is no
+        # longer a bare "no number".
+        assert ("no-opt-in" in r.stdout or "no-auth" in r.stdout), \
+            f"reason not surfaced: {r.stdout!r}"
+        # And the fixture must never have touched the network: the insteadOf
+        # rewrite points every remote op at the local bare repo.
