@@ -33,7 +33,7 @@ verification_model = ""
 # Config tab edits these live; they apply to agents spawned after the
 # change (the harness resolves config per spawn). HIVE_* env vars win
 # (one-shot operator overrides).
-thinking   = ""   # off | low | high — global default for every agent; '' = per-role table (verify=high, admin=low, rest=off). Overridden by [thinking].<role> (per role) and, for verification agents, [verification].thinking
+thinking   = "low"  # off | low | high — global default for every agent (the dashboard's link writes it together with the per-role keys). Overridden by [thinking].<role> (per role) and, for verification agents, [verification].thinking. A manual '' falls back to the per-role table in agent-harness.py
 max_turns  = 50   # per-agent conversation-turn cap (MAX_TURNS env wins; [verification].max_turns wins for verification agents when > 0)
 
 [verification]

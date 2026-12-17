@@ -118,11 +118,11 @@ ticket_disk_report_interval = 300
 [runtime]
 # Harness behavior knobs (the dashboard Config tab's live adjuster).
 # thinking: off | low | high — the global thinking level (HIVE_THINKING
-# wins). '' = unset: the per-role table applies (verification=high,
-# ic-admin=low, else off). Overridden per role by the [thinking]
-# section below. max_turns: per-agent turn cap (MAX_TURNS env wins).
-# Both apply to agents spawned after the change.
-thinking   = ''
+# wins). Defaults to low; the dashboard's link checkbox writes it
+# together with the per-role keys. Overridden per role by the
+# [thinking] section below. max_turns: per-agent turn cap (MAX_TURNS
+# env wins). Both apply to agents spawned after the change.
+thinking   = "low"
 max_turns  = 50
 
 [verification]
