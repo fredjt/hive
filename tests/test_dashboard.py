@@ -3565,6 +3565,22 @@ class TestSseSpawnRegistry:
             "config keys")
         assert "d._roles" in content, (
             "the per-role rows must come from the roster's agent names")
+        # 0.25: the panel reorganization — collapsible task-first groups
+        # with current-value badges, the compact per-role table, and the
+        # read-only diagnostics folded under one collapsed header.
+        assert 'class="cfg-group"' in content, (
+            "the Config panel's fields must live in collapsible groups")
+        assert "Model & connection" in content \
+            and "Thinking & effort" in content \
+            and "Verification overrides" in content \
+            and "cfg-diag" in content, (
+            "the groups must be named after the task, not the config "
+            "section, and the diagnostics must fold under their own "
+            "badge-carrying header")
+        assert "cfg-role-table" in content and "cfg-role-row" in content, (
+            "the per-role dropdowns must render as compact table rows")
+        assert "cfg-gbadge" in content, (
+            "each group's summary must state its current resolved value")
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not available")

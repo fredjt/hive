@@ -365,3 +365,23 @@ a{color:#58a6ff;text-decoration:none}
 .cfg-field input,.cfg-field select{background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:13px;padding:6px 9px;font-family:inherit}
 .cfg-field input:focus,.cfg-field select:focus{outline:none;border-color:#58a6ff}
 .cfg-actions{grid-column:1/-1;display:flex;align-items:center;margin-top:4px}
+/* 0.25: collapsible task-first groups (the Config panel reorganization).
+   Each group is a <details> whose summary states the group's current
+   resolved value in a badge, so the panel reads at a glance and the
+   override groups can start collapsed without hiding anything. */
+.cfg-group{border:1px solid #30363d;border-radius:8px;margin:0 0 10px;background:#0d1117}
+.cfg-group>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:10px 12px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#c9d1d9}
+.cfg-group>summary::-webkit-details-marker{display:none}
+.cfg-group>summary::before{content:'\25B8';color:#6e7681;font-size:12px;flex:none}
+.cfg-group[open]>summary::before{content:'\25BE'}
+.cfg-gbadge{margin-left:auto;font-weight:400;text-transform:none;letter-spacing:0;color:#8b949e;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.cfg-gintro{margin:0;padding:0 12px 10px;font-size:12px;color:#8b949e;line-height:1.5}
+.cfg-group>.cfg-form{padding:2px 12px 12px;margin:0}
+.cfg-group .cfg-subhdr{border-top:none;margin-top:4px}
+.cfg-key{font-weight:400;font-size:10px;color:#6e7681;background:#161b22;border:1px solid #30363d;border-radius:4px;padding:0 4px;margin-left:2px;letter-spacing:0}
+/* Per-role thinking rows: one compact line per agent (name + dropdown)
+   instead of the old stacked label/cell grid — scannable as a table. */
+.cfg-role-table{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 16px;margin-top:6px}
+.cfg-role-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#8b949e;min-width:0}
+.cfg-rname{font-weight:600;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cfg-role-row select{background:#0d1117;border:1px solid #30363d;border-radius:6px;color:#e6edf3;font-size:12px;padding:3px 6px;font-family:inherit;flex:none}
