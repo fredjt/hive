@@ -68,7 +68,7 @@ hive_pr_side_effects() {
       # orphaned (main never received the work; the merger then deleted
       # the local branches). Same --no-ff merge, same conflict rollback.
       if ! git -C "$PROJ_ROOT" remote get-url origin >/dev/null 2>&1 \
-         || [ ! -f "${COMPANY_DIR:-$PROJ_ROOT/.company}/push-enabled" ]; then
+         || [ -f "${COMPANY_DIR:-$PROJ_ROOT/.company}/push-disabled" ]; then
         if ! git -C "$PROJ_ROOT" rev-parse --verify "feature/$TICKET_ID" >/dev/null 2>&1; then
           echo "[$(date -u +%FT%TZ)] $TICKET_ID: no branch feature/$TICKET_ID; local merge skipped (no remote)" \
             >> "$PR_LOG_DIR/local-merge.log" 2>&1

@@ -34,9 +34,14 @@ gh_auth_ok() {
 # project's remote). A company opts in explicitly: 'hive gh push enable'
 # writes .company/push-enabled (disable removes it). Without opt-in the
 # push/PR/release-remote steps are soft no-ops that name the fix.
-gh_push_opted_in() {
+# Policy 2026-12-17: delivery is ON by default — the old opt-in marker
+# made the common case a silent no-op. The opt-out is the
+# .company/push-disabled marker (written by 'hive gh push disable' or
+# 'hive init --no-gh-push'), read fresh on every gh operation, so
+# toggling takes effect on a running company immediately.
+gh_push_enabled() {
   local cd="${COMPANY_DIR:-${PROJECT_ROOT:-$PWD}/.company}"
-  [ -f "$cd/push-enabled" ]
+  [ ! -f "$cd/push-disabled" ]
 }
 
 # Item 5: 0 when the git repo containing PROJECT_ROOT has PROJECT_ROOT as
@@ -94,6 +99,6 @@ gh_preflight() {
   # Item 5: the remote must be the company's OWN repo and the company
   # must have opted in to pushing to it.
   gh_repo_contained || { echo "no-contained: project root is nested in another git repo - refusing to touch the outer project's remote" >&2; return 5; }
-  gh_push_opted_in  || { echo "no-opt-in: pushes/PRs disabled for this company - run 'hive gh push enable'" >&2; return 6; }
+  gh_push_enabled  || { echo "no-push: pushes/PRs disabled for this company - run 'hive gh push enable'" >&2; return 6; }
   return 0
 }

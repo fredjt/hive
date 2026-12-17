@@ -135,30 +135,30 @@ def _push_fixture(tmp_path: Path):
 
 
 class TestPushOptIn:
-    def test_push_without_optin_is_a_noop(self, tmp_path):
+    def test_push_is_on_by_default(self, tmp_path):
         proj = _push_fixture(tmp_path)
+        r = _run(REPO / "lib" / "tools" / "gh-push-branch.sh",
+                 "feature/T-1", str(proj), cwd=proj,
+                 env={"COMPANY_DIR": str(proj / ".company")})
+        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
+        out = subprocess.run(["git", "-C", str(proj), "ls-remote",
+                              "--heads", "origin"],
+                             capture_output=True, text=True, timeout=30)
+        assert "feature/T-1" in out.stdout, "default-on push did not land"
+
+    def test_push_disabled_opt_out_is_a_noop(self, tmp_path):
+        proj = _push_fixture(tmp_path)
+        (proj / ".company" / "push-disabled").write_text("opted out\n")
         r = _run(REPO / "lib" / "tools" / "gh-push-branch.sh",
                  "feature/T-1", str(proj), cwd=proj,
                  env={"COMPANY_DIR": str(proj / ".company")})
         assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
         combined = r.stdout + r.stderr
-        assert "push not enabled" in combined, combined
+        assert "push disabled" in combined, combined
         out = subprocess.run(["git", "-C", str(proj), "ls-remote",
                               "--heads", "origin"],
                              capture_output=True, text=True, timeout=30)
-        assert "feature/T-1" not in out.stdout, "branch was pushed without opt-in"
-
-    def test_push_with_optin_pushes(self, tmp_path):
-        proj = _push_fixture(tmp_path)
-        (proj / ".company" / "push-enabled").write_text("opted in\n")
-        r = _run(REPO / "lib" / "tools" / "gh-push-branch.sh",
-                 "feature/T-1", str(proj), cwd=proj,
-                 env={"COMPANY_DIR": str(proj / ".company")})
-        assert r.returncode == 0, f"{r.stdout}\n{r.stderr}"
-        out = subprocess.run(["git", "-C", str(proj), "ls-remote",
-                              "--heads", "origin"],
-                             capture_output=True, text=True, timeout=30)
-        assert "feature/T-1" in out.stdout, "opted-in push did not land"
+        assert "feature/T-1" not in out.stdout, "pushed despite opt-out"
 
     def test_push_refused_when_nested(self, tmp_path):
         outer = _make_project(tmp_path, "outer")
@@ -203,14 +203,14 @@ class TestGhPushCli:
         b = p.parse_args(["gh", "push", "disable"])
         assert b.push_action == "disable"
 
-    def test_push_enable_writes_marker_disable_removes(self, tmp_path, monkeypatch):
+    def test_push_disable_writes_marker_enable_removes(self, tmp_path, monkeypatch):
         sys.path.insert(0, str(REPO / "lib"))
         from hive_cli.main import build_parser
         from hive_cli.commands import gh as gh_cmd
         (tmp_path / ".company").mkdir()
         monkeypatch.chdir(tmp_path)
         p = build_parser()
-        assert gh_cmd.handle(p.parse_args(["gh", "push", "enable"])) == 0
-        assert (tmp_path / ".company" / "push-enabled").exists()
         assert gh_cmd.handle(p.parse_args(["gh", "push", "disable"])) == 0
-        assert not (tmp_path / ".company" / "push-enabled").exists()
+        assert (tmp_path / ".company" / "push-disabled").exists()
+        assert gh_cmd.handle(p.parse_args(["gh", "push", "enable"])) == 0
+        assert not (tmp_path / ".company" / "push-disabled").exists()

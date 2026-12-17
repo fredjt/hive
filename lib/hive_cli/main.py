@@ -49,6 +49,8 @@ def _add_init(sub) -> None:
     p.add_argument("project_dir", nargs="?", default=".")
     p.add_argument("--brief", help="Project brief text")
     p.add_argument("--brief-file", help="Read brief from file")
+    p.add_argument("--no-gh-push", action="store_true",
+                   help="Opt this company out of GitHub pushes/PRs (default: enabled; re-enable with 'hive gh push enable')")
     p.add_argument("--auto", action="store_true", help="Skip prompts")
     p.add_argument("--name", help="Override project name (defaults to dir basename)")
     p.add_argument("--github", default="private",

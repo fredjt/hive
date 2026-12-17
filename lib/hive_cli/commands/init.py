@@ -25,6 +25,17 @@ def handle(args) -> int:
     proc = subprocess.run(cmd, env={**os.environ, "HIVE_ROOT": str(hive_root)})
     if proc.returncode != 0:
         return proc.returncode
+    if getattr(args, "no_gh_push", None):
+        # Opt-out marker (push/PR delivery is ON by default since
+        # 2026-12-17), written only after a successful init into the
+        # company dir init just created. Re-enable any time with
+        # 'hive gh push enable' — read fresh per gh operation, so it
+        # takes effect on a running company immediately.
+        marker = Path(project_dir) / ".company" / "push-disabled"
+        marker.write_text(
+            "push/PR disabled for this company (hive init --no-gh-push). "
+            "Re-enable with 'hive gh push enable'.\n")
+        print(f"gh push: opted out ({marker}); re-enable with 'hive gh push enable'")
     # F2: preflight hint — if the resolved LLM is unconfigured, print the
     # exact fix (config file path + 'hive config edit') at the end instead
     # of letting the first spawn fail on it. A hint, not a gate: init

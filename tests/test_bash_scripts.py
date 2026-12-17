@@ -3724,8 +3724,8 @@ class TestMergerUnmergedDoneGuard:
             # FETCHES this remote (see the merger's fetch usage).
             run("git", "-C", str(proj), "config", "--add",
                 f"url.{origin}.pushInsteadOf", gh_url)
-        if optin:
-            (proj / ".company" / "push-enabled").write_text("test opt-in\n")
+        if not optin:
+            (proj / ".company" / "push-disabled").write_text("test opt-in\n")
         return proj, run
 
     def _run_merger(self, proj):
@@ -3807,10 +3807,10 @@ class TestMergerUnmergedDoneGuard:
         assert "no number" in r.stdout, r.stdout + r.stderr
         # The reason must surface; WHICH guard fires depends on the
         # environment (a box with no gh auth hits no-auth before the
-        # opt-in gate; the laptop has gh authed but no push-enabled
+        # opt-in gate; the laptop has gh authed but no push-disabled
         # marker, so it hits no-opt-in). Either way the line is no
         # longer a bare "no number".
-        assert ("no-opt-in" in r.stdout or "no-auth" in r.stdout), \
+        assert ("no-push" in r.stdout or "no-auth" in r.stdout), \
             f"reason not surfaced: {r.stdout!r}"
         # And the fixture must never have touched the network: the insteadOf
         # rewrite points every remote op at the local bare repo.

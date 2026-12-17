@@ -54,23 +54,27 @@ def handle(args) -> int:
         return _status_face(mcp_client.call_tool("gh_status", base), args)
 
     if args.action == "push":
-        # Item 5: the per-company push/PR opt-in marker.
+        # Push/PR delivery is ON by default (2026-12-17 policy); the
+        # per-company opt-out marker is .company/push-disabled.
         cd = Path.cwd() / ".company"
         if not cd.is_dir():
             print("no .company here - run 'hive init' first", file=sys.stderr)
             return 1
-        marker = cd / "push-enabled"
+        marker = cd / "push-disabled"
         sub = args.push_action
         if sub == "enable":
-            marker.write_text("push enabled for this company (hive gh push enable). Pushes, PRs and GitHub releases go to the company origin remote.\n")
-            print(f"push enabled: {marker}")
-            print("branches/PRs/releases will now be pushed to the company's origin remote")
-        elif sub == "disable":
+            # Delivery is the default: enable just clears a prior opt-out.
+            # The marker is read fresh on every gh operation, so toggling
+            # takes effect on a running company immediately.
             try:
                 marker.unlink()
             except FileNotFoundError:
                 pass
-            print("push disabled: pushes and PRs are soft no-ops for this company")
+            print("push enabled (default): branches/PRs/releases go to the company's origin remote")
+        elif sub == "disable":
+            marker.write_text("push/PR disabled for this company (hive gh push disable). Re-enable with 'hive gh push enable'.\n")
+            print(f"push disabled: {marker}")
+            print("pushes and PRs are soft no-ops for this company")
         else:
             print(f"unknown push action: {sub}")
             return 1

@@ -173,14 +173,14 @@ flush_entry() {
         git -C "$PROJECT_ROOT" branch -D "$BRANCH" >/dev/null 2>&1 || true
       fi
     elif [ "$HAS_REMOTE" -eq 1 ] &&
-         [ ! -f "${COMPANY_DIR:-$PROJECT_ROOT/.company}/push-enabled" ]; then
+         [ -f "${COMPANY_DIR:-$PROJECT_ROOT/.company}/push-disabled" ]; then
       # Remote configured but push/PR opt-in is OFF: the PR path is dead
       # (gh-pr-open returns no-opt-in), so local merge is the ONLY delivery
       # path. Do it ourselves — same semantics as the no-remote fallback.
       if [ "$DRY_RUN" = true ]; then
         log "[dry-run] Would local-merge $TID (remote set, push opt-in off)"
       else
-        log "Local-merging $TID (remote set but push/PR opt-in off — run 'hive gh push enable' to use PRs instead)"
+        log "Local-merging $TID (remote set but push/PR disabled — run 'hive gh push enable' to use PRs instead)"
         if merge_out=$(bash "$SCRIPT_DIR/git-worktree.sh" merge "$TID" "$PROJECT_ROOT" 2>&1); then
           LOCAL_MERGED=$((LOCAL_MERGED + 1))
         else
@@ -200,7 +200,7 @@ flush_entry() {
       # after the fetch, and the next cycle cleans up). Keep worktree and
       # branch and say so loudly; deleting here is what destroyed a field
       # run's work.
-      log "UNMERGED done ticket $TID — branch not in origin/main, push opt-in is ON; keeping worktree+branch (verification IC / manual merge needed)"
+      log "UNMERGED done ticket $TID — branch not in origin/main and push/PR delivery is enabled; keeping worktree+branch (verification IC / manual merge needed)"
       UNMERGED=$((UNMERGED + 1))
       WT_KEPT=$((WT_KEPT + 1))
       return 0

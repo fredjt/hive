@@ -22,7 +22,7 @@ gh_remote_ok || { echo "gh-push-branch: no remote configured, skipping push of $
 # Item 5: pushing is a per-company opt-in, and only to the company's
 # OWN repo (a nested company's origin is the outer project's remote).
 gh_repo_contained || { echo "gh-push-branch: refusing push of $BRANCH - $PROJECT_ROOT is nested in another git repo"; exit 0; }
-gh_push_opted_in  || { echo "gh-push-branch: push not enabled for this company - run 'hive gh push enable' to push $BRANCH"; exit 0; }
+gh_push_enabled  || { echo "gh-push-branch: push disabled for this company - run 'hive gh push enable' to push $BRANCH"; exit 0; }
 
 # Push, setting upstream on first push. -u is idempotent (re-running just
 # updates the tracking ref).
