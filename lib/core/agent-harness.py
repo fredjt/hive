@@ -675,44 +675,81 @@ THINKING_DEFAULT = "off"
 VALID_THINKING = ("off", "low", "high")
 
 
-def _runtime_config(key: str, default=None):
-    """One ``[runtime]`` value from the merged config (the dashboard
-    Config tab's live-settings layer) — ``default`` when absent or
-    unreadable. Precedence stays env > config > table: callers check
-    the HIVE_* env vars (one-shot operator overrides) first; the
-    per-role tables and built-in defaults come after. A config read
-    that fails for ANY reason is silent — a settings layer must never
-    crash a spawn."""
+def _config_value(section: str, key: str, default=None):
+    """One value from a config section of the merged config (the
+    dashboard Config tab's live-settings layer) — ``default`` when
+    absent or unreadable. Precedence stays env > config > table:
+    callers check the HIVE_* env vars (one-shot operator overrides)
+    first; the per-role tables and built-in defaults come after. A
+    config read that fails for ANY reason is silent — a settings
+    layer must never crash a spawn."""
     try:
         import sys
         lib_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if lib_root not in sys.path:
             sys.path.insert(0, lib_root)
         import hive_config
-        v = hive_config.get("runtime", key, None)
+        v = hive_config.get(section, key, None)
         return default if v in (None, "") else v
     except Exception:
         return default
+
+
+def _runtime_config(key: str, default=None):
+    """One ``[runtime]`` value (harness behavior knobs)."""
+    return _config_value("runtime", key, default)
+
+
+def _verification_config(key: str, default=None):
+    """One ``[verification]`` value — the verification agents' profile
+    layer (their own provider, model, endpoint and thinking, split
+    from the default ``[llm]`` layer). An empty value means "inherit",
+    so callers see ``default``."""
+    return _config_value("verification", key, default)
+
+
+def _resolve_max_turns(cli_max: int | None = None) -> int:
+    """The conversation-turn cap for a run. Precedence: the
+    --max-turns arg (the MAX_TURNS env path) > ``[verification]
+    max_turns`` for verification agents (>0; 0 = inherit) >
+    ``[runtime] max_turns`` > 50."""
+    if cli_max is not None:
+        return cli_max
+    if (os.environ.get("HIVE_AGENT", "")).startswith("verification"):
+        try:
+            v = int(_verification_config("max_turns", 0))
+        except (TypeError, ValueError):
+            v = 0
+        if v > 0:
+            return v
+    return _runtime_config("max_turns", 50)
 
 
 def resolve_thinking(agent: str | None = None,
                      explicit: str | None = None) -> str:
     """Resolve the thinking level for an agent run.
 
-    Explicit ``explicit`` (the HIVE_THINKING env var) wins when valid;
-    otherwise the ``[runtime] thinking`` config key (the dashboard's
-    live adjuster); otherwise the per-role table keyed on ``agent``
-    (HIVE_AGENT), otherwise THINKING_DEFAULT. An invalid explicit
-    value falls back to the default rather than crashing the spawn.
+    Precedence: explicit ``explicit`` (the HIVE_THINKING env var) wins
+    when valid; then ``[verification] thinking`` for verification
+    agents (the profile layer — the default/verification thinking
+    split is set there); then ``[runtime] thinking`` (the dashboard's
+    live adjuster, every agent); then the per-role table keyed on
+    ``agent`` (HIVE_AGENT); otherwise THINKING_DEFAULT. An invalid
+    explicit value falls back to the default rather than crashing the
+    spawn.
     """
     if explicit:
         if explicit in VALID_THINKING:
             return explicit
         return THINKING_DEFAULT
+    agent = agent or os.environ.get("HIVE_AGENT", "")
+    if agent.startswith("verification"):
+        v = _verification_config("thinking")
+        if v in VALID_THINKING:
+            return v
     cfg = _runtime_config("thinking")
     if cfg in VALID_THINKING:
         return cfg
-    agent = agent or os.environ.get("HIVE_AGENT", "")
     return THINKING_BY_AGENT.get(agent, THINKING_DEFAULT)
 
 
@@ -2275,7 +2312,8 @@ def main() -> int:
     parser.add_argument("--no-mcp", action="store_true", help="Disable MCP tool calls")
     parser.add_argument("--mcp-url", default=None, help="MCP server URL")
     parser.add_argument("--max-turns", type=int, default=None,
-                        help="Max conversation turns (config [runtime].max_turns, then 50)")
+                        help="Max conversation turns ([verification].max_turns "
+                             "for verification agents, then [runtime].max_turns, then 50)")
     parser.add_argument("--cwd", default=None, help="Working directory")
     parser.add_argument("--api-base", default=None, help="LLM API base URL (overrides HIVE_API_BASE)")
     parser.add_argument("--model", default=None, help="Model name (overrides HIVE_MODEL)")
@@ -2388,8 +2426,7 @@ def main() -> int:
         prompt=prompt,
         mcp_url=args.mcp_url,
         no_mcp=args.no_mcp,
-        max_turns=(args.max_turns if args.max_turns is not None
-                   else _runtime_config("max_turns", 50)),
+        max_turns=_resolve_max_turns(args.max_turns),
         cwd=args.cwd,
         api_base=args.api_base,
         model=args.model,

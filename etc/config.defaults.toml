@@ -33,8 +33,27 @@ verification_model = ""
 # Config tab edits these live; they apply to agents spawned after the
 # change (the harness resolves config per spawn). HIVE_* env vars win
 # (one-shot operator overrides).
-thinking   = ""   # off | low | high — '' = per-role table (verify=high, admin=low, rest=off)
-max_turns  = 50   # per-agent conversation-turn cap (MAX_TURNS env wins)
+thinking   = ""   # off | low | high — '' = per-role table (verify=high, admin=low, rest=off); [verification].thinking wins for verification agents
+max_turns  = 50   # per-agent conversation-turn cap (MAX_TURNS env wins; [verification].max_turns wins for verification agents when > 0)
+
+[verification]
+# The verification agents' (stage 5 verify, plus verification-ic-admin)
+# LLM profile — a SEPARATE layer from [llm], so verification can run a
+# different provider, model, endpoint and thinking level than everyone
+# else. Every field falls back when empty: a non-empty [verification]
+# value wins, an empty one inherits ([llm] for the endpoint fields,
+# [runtime] then the role tables for thinking/max_turns). The model
+# keeps its legacy key [llm].verification_model and the
+# HIVE_VERIFICATION_MODEL env var (which wins over everything), so
+# existing setups carry over untouched. The dashboard's Config tab
+# edits this section live.
+provider   = ""
+model      = ""
+base_url   = ""
+api_key    = ""
+api_style  = ""
+thinking   = ""   # off | low | high — '' = inherit [runtime].thinking
+max_turns  = 0    # 0 = inherit [runtime].max_turns
 
 [mcp]
 # HTTP transport for the dashboard, the CLI, and parallel-spawned agents.

@@ -1592,20 +1592,37 @@ class TestCoreScripts:
 
 
 class TestAgentSpawnVerificationModel:
-    """B.1: verification agents pull their model from [llm].verification_model.
+    """B.1: verification agents pull their LLM profile from the
+    [verification] section — model via --model, provider/base_url/
+    api_key/api_style via HIVE_* env exports — falling back to the
+    legacy [llm].verification_model key.
 
-    Precedence: HIVE_VERIFICATION_MODEL env > user config > install
-    defaults. The harness is stubbed (it reports its argv) so the test
-    exercises the real agent-spawn.sh logic without an LLM call.
+    Model precedence: HIVE_VERIFICATION_MODEL env > [verification].model
+    > [llm].verification_model (user config, then install defaults).
+    The harness is stubbed (it reports its argv AND the profile env
+    vars the spawn exported) so the test exercises the real
+    agent-spawn.sh logic without an LLM call.
     """
 
     def _scratch(self, tmp_path):
         root = tmp_path / "hive-root"
         (root / "lib" / "core").mkdir(parents=True)
+        (root / "lib" / "tools").mkdir()
         (root / "etc").mkdir()
+        # The real config chain (G5): spawn's verification-profile
+        # reads go through config-get.sh -> hive_config, so the
+        # scratch root carries the same two files a real install has.
+        shutil.copy(f"{CORE_DIR}/../tools/config-get.sh",
+                    str(root / "lib" / "tools" / "config-get.sh"))
+        shutil.copy(f"{CORE_DIR}/../hive_config.py",
+                    str(root / "lib" / "hive_config.py"))
+        # Stub harness: reports its argv AND the profile env vars.
         (root / "lib" / "core" / "agent-harness.py").write_text(
-            "import sys, json\n"
-            "print(json.dumps({'argv': sys.argv[1:]}))\n")
+            "import sys, json, os\n"
+            "_k = ('HIVE_PROVIDER', 'HIVE_API_BASE', 'HIVE_API_KEY',"
+            " 'HIVE_API_STYLE')\n"
+            "print(json.dumps({'argv': sys.argv[1:], 'env':"
+            " {k: os.environ.get(k) for k in _k}}))\n")
         (root / "etc" / "config.defaults.toml").write_text(
             '[llm]\nverification_model = "default-vm"\n')
         home = tmp_path / "home"
@@ -1615,6 +1632,11 @@ class TestAgentSpawnVerificationModel:
     def _run_spawn(self, tmp_path, root, home, role, extra=None):
         env = os.environ.copy()
         env.pop("HIVE_VERIFICATION_MODEL", None)
+        # Hermetic: the profile exports and the config override must
+        # not leak in from the operator's shell.
+        for _k in ("HIVE_PROVIDER", "HIVE_API_BASE", "HIVE_API_KEY",
+                   "HIVE_API_STYLE", "HIVE_CONFIG"):
+            env.pop(_k, None)
         env.update({
             "HIVE_ROOT": str(root),
             "HOME": str(home),
@@ -1663,6 +1685,41 @@ class TestAgentSpawnVerificationModel:
         root, home = self._scratch(tmp_path)
         argv = self._run_spawn(tmp_path, root, home, "IC")
         assert self._model_from(argv["argv"]) is None
+
+    def test_verification_section_model_beats_legacy(self, tmp_path):
+        root, home = self._scratch(tmp_path)
+        (home / ".config" / "hive" / "config.toml").write_text(
+            '[llm]\nverification_model = "user-vm"\n'
+            '[verification]\nmodel = "vsec-model"\n')
+        argv = self._run_spawn(tmp_path, root, home, "verification-IC")
+        assert self._model_from(argv["argv"]) == "vsec-model"
+
+    def test_empty_verification_model_falls_back_to_legacy(self, tmp_path):
+        root, home = self._scratch(tmp_path)
+        (home / ".config" / "hive" / "config.toml").write_text(
+            '[verification]\nmodel = ""\n')
+        argv = self._run_spawn(tmp_path, root, home, "verification-IC")
+        assert self._model_from(argv["argv"]) == "default-vm"
+
+    def test_verification_endpoint_fields_export_env(self, tmp_path):
+        root, home = self._scratch(tmp_path)
+        (home / ".config" / "hive" / "config.toml").write_text(
+            '[verification]\nprovider = "ollama"\n'
+            'base_url = "http://v:1234/v1"\napi_key = "vk"\n'
+            'api_style = "openai"\n')
+        out = self._run_spawn(tmp_path, root, home, "verification-IC")
+        assert out["env"]["HIVE_PROVIDER"] == "ollama"
+        assert out["env"]["HIVE_API_BASE"] == "http://v:1234/v1"
+        assert out["env"]["HIVE_API_KEY"] == "vk"
+        assert out["env"]["HIVE_API_STYLE"] == "openai"
+
+    def test_non_verification_role_exports_no_profile_env(self, tmp_path):
+        root, home = self._scratch(tmp_path)
+        (home / ".config" / "hive" / "config.toml").write_text(
+            '[verification]\nprovider = "ollama"\napi_key = "vk"\n')
+        out = self._run_spawn(tmp_path, root, home, "IC")
+        assert out["env"]["HIVE_PROVIDER"] is None
+        assert out["env"]["HIVE_API_KEY"] is None
 
 
 class TestAgentSpawnPython:

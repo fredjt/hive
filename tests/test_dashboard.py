@@ -3535,13 +3535,25 @@ class TestSseSpawnRegistry:
         assert content.count("Read-only — refreshed when you open this view") >= 1, (
             "Brief must name itself read-only, refreshed on navigation "
             "(it has no live SSE event)")
-        assert 'data-cfgkey="llm.model"' in content, (
+        # The attribute is built by string concatenation in the form
+        # renderer, so pin the SOURCE markers, not the rendered text:
+        # the data-cfgkey attribute template AND the llm.model field key.
+        assert 'data-cfgkey=' in content and "'llm.model'" in content, (
             "the Config panel must offer the LLM model as a live-adjustable "
             "field (0.24 adjuster)")
         assert "Save settings" in content, (
             "the Config panel's adjuster form must have its save action")
         assert "async function cfgSave" in content, (
             "the adjuster's save path must be wired (POST /api/config/set)")
+        # The verification profile group: the form offers the
+        # [verification] section's fields under its own subheader
+        # (0.25: a separate verification LLM profile).
+        assert "'verification.model'" in content \
+            and "'verification.thinking'" in content, (
+            "the Config panel must offer the verification profile's "
+            "model and thinking fields")
+        assert "cfg-subhdr" in content, (
+            "the verification profile group needs its subheader marker")
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not available")

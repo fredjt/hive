@@ -403,7 +403,10 @@ class TestConfigSetUpsert:
         text = (tmp_path / ".config" / "hive" / "config.toml").read_text()
         assert re.search(r'^provider\s*=\s*"openai"\s*$', text, flags=re.M), \
             "value must land on the key line (not just in a comment)"
-        assert text.count("[llm]") == 1
+        # Count SECTION HEADER lines, not the string "[llm]" — comments
+        # (e.g. the [verification] profile's "layer from [llm]") and
+        # other sections legitimately contain it.
+        assert len(re.findall(r"^\[llm\]\s*$", text, flags=re.M)) == 1
         # Fresh file carries the template: other sections present too
         assert "[dashboard]" in text and "[release]" in text and "[tdd]" in text
 
@@ -415,7 +418,8 @@ class TestConfigSetUpsert:
             assert r.returncode == 0, r.stderr
         path = tmp_path / ".config" / "hive" / "config.toml"
         text = path.read_text()
-        assert text.count("[llm]") == 1, \
+        # Header lines only (see test_set_creates_file_seeded_from_template).
+        assert len(re.findall(r"^\[llm\]\s*$", text, flags=re.M)) == 1, \
             "duplicate [llm] table — the file would be unparseable"
         data = self._load(path)
         assert data["llm"]["provider"] == "openai"
@@ -427,7 +431,12 @@ class TestConfigSetUpsert:
         r = self._run(tmp_path, "set", "llm.provider", "anthropic")
         assert r.returncode == 0, r.stderr
         text = (tmp_path / ".config" / "hive" / "config.toml").read_text()
-        key_lines = re.findall(r"^provider\s*=.*$", text, flags=re.M)
+        # Scope to the [llm] table: [verification] also carries a
+        # provider key (the verification profile), and the assertion is
+        # about llm.provider being replaced, not appended.
+        llm_block = re.search(r"^\[llm\]\s*$.*?(?=^\[|\Z)", text,
+                              flags=re.M | re.S).group(0)
+        key_lines = re.findall(r"^provider\s*=.*$", llm_block, flags=re.M)
         assert len(key_lines) == 1, "key must be replaced, not appended"
         assert re.search(r'^provider\s*=\s*"anthropic"\s*$', text, flags=re.M)
 

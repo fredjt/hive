@@ -304,7 +304,7 @@ class TestConfigDefaults:
         config = self._load()
         expected = {
             "paths", "llm", "mcp", "dashboard", "logs", "github", "release",
-            "sprint", "worktree", "health", "tdd", "runtime",
+            "sprint", "worktree", "health", "tdd", "runtime", "verification",
         }
         missing = expected - set(config)
         extra = set(config) - expected

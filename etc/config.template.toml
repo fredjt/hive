@@ -124,6 +124,21 @@ ticket_disk_report_interval = 300
 thinking   = ''
 max_turns  = 50
 
+[verification]
+# Verification agents' LLM profile — a SEPARATE layer from [llm]: a
+# non-empty field overrides the default profile for verification agents
+# only; an empty one inherits. model precedence: HIVE_VERIFICATION_MODEL
+# env > here > legacy [llm].verification_model. thinking: '' = inherit
+# [runtime].thinking (then the role table). max_turns: 0 = inherit
+# [runtime].max_turns.
+provider   = ''
+model      = ''
+base_url   = ''
+api_key    = ''
+api_style  = ''
+thinking   = ''
+max_turns  = 0
+
 [tdd]
 # Hard-split TDD: the first commit on a ticket branch must touch a test file.
 hard_split         = true

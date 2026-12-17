@@ -49,6 +49,26 @@ class TestConfigBridgeScripts:
         doc = json.loads(r.stdout)
         assert doc["runtime"]["thinking"] == "high"
 
+    def test_show_json_masks_verification_api_key(self, tmp_path):
+        cfg = tmp_path / "config.toml"
+        cfg.write_text('[verification]\napi_key = "vk-secret"\n')
+        r = _run("config-show-json.sh", env={"HIVE_CONFIG": str(cfg)})
+        assert r.returncode == 0, r.stderr
+        # The profile's secret is masked by the same name-based rule.
+        assert "vk-secret" not in r.stdout
+        doc = json.loads(r.stdout)
+        assert doc["verification"]["api_key"] == "<set \u2014 masked>"
+
+    def test_set_verification_section_roundtrip(self, tmp_path):
+        cfg = tmp_path / "config.toml"
+        r = _run("config-set.sh", "verification", "thinking", "low",
+                 env={"HIVE_CONFIG": str(cfg)})
+        assert r.returncode == 0, r.stderr
+        assert "Wrote verification.thinking" in r.stdout
+        g = _run("config-get.sh", "verification", "thinking",
+                 env={"HIVE_CONFIG": str(cfg)})
+        assert g.stdout.strip() == "low"
+
     def test_set_get_roundtrip(self, tmp_path):
         cfg = tmp_path / "config.toml"
         r = _run("config-set.sh", "llm", "model", "new-model",
@@ -151,3 +171,56 @@ class TestRuntimeConfigLayer:
         )
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "off"
+
+    def test_verification_thinking_beats_runtime(self, tmp_path):
+        # The [verification] layer overrides [runtime] for verification
+        # agents: runtime says high, verification says low → low.
+        cfg = ('[runtime]\nthinking = "high"\n'
+               '[verification]\nthinking = "low"')
+        assert self._resolve(
+            tmp_path, cfg, agent="verification-ic") == "low"
+
+    def test_verification_unset_inherits_runtime(self, tmp_path):
+        cfg = ('[runtime]\nthinking = "high"\n'
+               '[verification]\nthinking = ""')
+        assert self._resolve(
+            tmp_path, cfg, agent="verification-ic") == "high"
+
+    def test_verification_layer_does_not_leak(self, tmp_path):
+        # A non-verification agent never reads [verification].thinking:
+        # ic-admin's table entry (low) wins over the layer's high.
+        cfg = '[verification]\nthinking = "high"'
+        assert self._resolve(tmp_path, cfg, agent="ic-admin") == "low"
+        # verification-ic-admin reads the layer (agent starts with
+        # "verification").
+        assert self._resolve(
+            tmp_path, '[verification]\nthinking = "off"',
+            agent="verification-ic-admin") == "off"
+
+    def test_resolve_max_turns_layers(self, tmp_path):
+        def _mt(cfg_text, agent, cli=None):
+            cfg = tmp_path / "config.toml"
+            cfg.write_text(cfg_text)
+            code = self._hcode("print(ah._resolve_max_turns(%r))" % cli)
+            r = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True, text=True, timeout=30,
+                env={**os.environ, "HIVE_CONFIG": str(cfg),
+                     "HIVE_AGENT": agent},
+            )
+            assert r.returncode == 0, r.stderr
+            return r.stdout.strip()
+
+        base = '[runtime]\nmax_turns = 80'
+        assert _mt(base, "ic-engineer") == "80"
+        # The verification layer wins for verification agents only,
+        # and only when > 0 (0 = inherit).
+        assert _mt(base + '\n[verification]\nmax_turns = 25',
+                   "verification-ic") == "25"
+        assert _mt(base + '\n[verification]\nmax_turns = 25',
+                   "ic-engineer") == "80"
+        assert _mt(base + '\n[verification]\nmax_turns = 0',
+                   "verification-ic") == "80"
+        # The CLI arg (the MAX_TURNS env path) beats everything.
+        assert _mt(base + '\n[verification]\nmax_turns = 25',
+                   "verification-ic", cli=7) == "7"

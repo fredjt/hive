@@ -252,23 +252,40 @@ if [ -z "$PROMPT" ]; then
   exit 1
 fi
 
-# Build model override for verification agents.
-# Precedence: HIVE_VERIFICATION_MODEL env > [llm].verification_model config.
+# Build the verification agents' LLM profile from the [verification]
+# section, which merges over the default layers field by field: a
+# non-empty [verification] value wins, an empty one inherits.
+#   model:    HIVE_VERIFICATION_MODEL env > [verification].model >
+#             [llm].verification_model (legacy key) — travels as --model.
+#   endpoint: [verification].provider/base_url/api_key/api_style —
+#             exported as HIVE_* env (the harness resolver ranks env
+#             above [llm] config); empty = inherit [llm].
+# Only the verification role reads the section; every other agent runs
+# the default [llm] profile untouched. Config reads go through
+# config-get.sh (G5: the one TOML grammar lives in lib/hive_config.py).
 MODEL_ARG=""
-if echo "${HIVE_ROLE:-}" | grep -qi "verification" && [ -z "${HIVE_VERIFICATION_MODEL:-}" ]; then
-  # Read [llm].verification_model: user config first, then defaults
-  # (same precedence as the rest of the config: env > user > defaults).
-  for _cfg in "$HOME/.config/hive/config.toml" "$HIVE_ROOT/etc/config.defaults.toml"; do
-    [ -f "$_cfg" ] || continue
-    _vm=$(awk '/^[[:space:]]*\[llm\]/{s=1;next} /^[[:space:]]*\[/{s=0} s && /^[[:space:]]*verification_model[[:space:]]*=/{sub(/^[[:space:]]*verification_model[[:space:]]*=[[:space:]]*/,""); gsub(/["'"'"']/,""); print; exit}' "$_cfg" 2>/dev/null) || _vm=""
-    if [ -n "$_vm" ]; then
-      HIVE_VERIFICATION_MODEL="$_vm"
-      break
+if echo "${HIVE_ROLE:-}" | grep -qi "verification"; then
+  _vmodel="${HIVE_VERIFICATION_MODEL:-}"
+  if [ -z "$_vmodel" ]; then
+    _vmodel=$("$HIVE_ROOT/lib/tools/config-get.sh" verification model 2>/dev/null) || _vmodel=""
+  fi
+  if [ -z "$_vmodel" ]; then
+    _vmodel=$("$HIVE_ROOT/lib/tools/config-get.sh" llm verification_model 2>/dev/null) || _vmodel=""
+  fi
+  if [ -n "$_vmodel" ]; then
+    MODEL_ARG="--model ${_vmodel}"
+  fi
+  for _vk in provider base_url api_key api_style; do
+    _vv=$("$HIVE_ROOT/lib/tools/config-get.sh" verification "$_vk" 2>/dev/null) || _vv=""
+    if [ -n "$_vv" ]; then
+      case "$_vk" in
+        provider)  export HIVE_PROVIDER="$_vv" ;;
+        base_url)  export HIVE_API_BASE="$_vv" ;;
+        api_key)   export HIVE_API_KEY="$_vv" ;;
+        api_style) export HIVE_API_STYLE="$_vv" ;;
+      esac
     fi
   done
-fi
-if echo "${HIVE_ROLE:-}" | grep -qi "verification" && [ -n "${HIVE_VERIFICATION_MODEL:-}" ]; then
-  MODEL_ARG="--model ${HIVE_VERIFICATION_MODEL}"
 fi
 
 # Log the spawn

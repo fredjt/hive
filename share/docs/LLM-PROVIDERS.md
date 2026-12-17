@@ -113,10 +113,14 @@ stronger model at that stage with `verification_model` (or
 
 ## HIVE_THINKING — per-role thinking/effort adjuster
 
-The harness sends llama.cpp thinking switches per agent role via `chat_template_kwargs` (Qwen-style `enable_thinking`). Resolution: the `HIVE_THINKING` env var (off | low | high) wins; otherwise the per-role table in `lib/core/agent-harness.py` (`THINKING_BY_AGENT`); otherwise `off`.
+The harness sends llama.cpp thinking switches per agent role via `chat_template_kwargs` (Qwen-style `enable_thinking`). Resolution: the `HIVE_THINKING` env var (off | low | high) wins; otherwise `[verification] thinking` for verification agents; otherwise `[runtime] thinking` (the dashboard's live adjuster — every agent); otherwise the per-role table in `lib/core/agent-harness.py` (`THINKING_BY_AGENT`); otherwise `off`.
 
 - `off` — `enable_thinking: false` (measured on the field box: 0 reasoning tokens, ~3x fewer completion tokens)
 - `low` — `enable_thinking: true` + `thinking_budget: 2048` (bounded; degrades to unbounded if the server ignores the budget)
 - `high` — `enable_thinking: true` unbounded
 
 Defaults: `verification-ic` / `verification-ic-admin` = high (reviews logic and diffs), `ic-admin` = low (deliverable writing, the turn-heavy cost center — 640f LLM calls in the 2026-12-16 overnight run), everything else = off. Non-openai wire dialects ignore the knob. Each run emits a `thinking-resolved` system event in its stream so the resolved level is visible.
+
+### The `[verification]` profile — a separate LLM layer for verification
+
+Verification can run a different provider, model, endpoint and thinking level than everyone else: the `[verification]` config section (dashboard Config tab, second group) carries `provider`, `model`, `base_url`, `api_key`, `api_style`, `thinking` and `max_turns`. Non-empty fields override the default `[llm]`/`[runtime]` layer for verification agents only; empty fields inherit, so a partial profile (e.g. just `model` + `thinking`) carries the rest over — the default/verification thinking split is any combination (`high`/`low`, `low`/`off`, …). Model precedence: `HIVE_VERIFICATION_MODEL` env > `[verification].model` > legacy `[llm].verification_model`. `agent-spawn.sh` exports the profile's endpoint fields as `HIVE_*` env (the harness resolver already ranks env above config); `max_turns` (0 = inherit) applies to verification agents through `_resolve_max_turns`. No other agent reads the section.
