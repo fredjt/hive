@@ -276,7 +276,7 @@ def _models(args) -> int:
     headers = llm_providers.build_headers(api_style, api_key, provider=provider)
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:
             data = _json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         return fail(f"HTTP {e.code} from {url}")
