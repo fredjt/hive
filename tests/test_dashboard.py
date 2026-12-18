@@ -4916,3 +4916,23 @@ class TestSpawnElapsedK3:
         src = self._read("lib/dashboard/static/app.js")
         assert "metaTs=meta.started_ts" in src
         assert "Date.parse(s.started_at" in src
+
+
+class TestGitPageRemoteSync:
+    """The Git page must SHOW remote-sync truth (2026-12-18 field: the
+    page rendered local main only while GH-side merges landed on
+    origin/main that nothing pulled back — frozen history, no warning,
+    and gh-pr-merge's swallowed pullback claimed success over it)."""
+
+    def test_api_git_reports_remote_sync(self):
+        root = Path(__file__).resolve().parent.parent
+        src = (root / "lib" / "dashboard" / "api" / "handlers.js").read_text()
+        assert "git fetch origin --prune" in src
+        assert "rev-list --count main..${remoteRef}" in src
+        assert "worktrees, remote })" in src
+
+    def test_git_page_renders_behind_banner(self):
+        root = Path(__file__).resolve().parent.parent
+        src = (root / "lib" / "dashboard" / "static" / "app.js").read_text()
+        assert "BEHIND origin" in src
+        assert "data.remote" in src
