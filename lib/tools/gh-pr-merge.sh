@@ -95,8 +95,21 @@ fi
 # (Mirror sidecar removed — GitHub issues integration removed)
 
 # Pull main locally so subsequent worktree creates fork off the new tip.
-git fetch origin main >/dev/null 2>&1 || true
-git -C "$PROJECT_ROOT" checkout main >/dev/null 2>&1 || true
-git -C "$PROJECT_ROOT" pull --ff-only origin main >/dev/null 2>&1 || true
-
-echo "gh-pr-merge: PR #$PR_NUM merged; local main updated"
+# VERIFIED pullback (2026-12-18 field lesson, hive-test): the old block
+# was three `|| true`s with swallowed output plus an unconditional
+# "local main updated" echo. PRs #8/#2 merged on GitHub while local main
+# stayed 9 commits behind — untracked working-tree files in the root
+# checkout made every `pull --ff-only` abort, the aborts were swallowed,
+# and the Git page showed frozen history for hours while the log claimed
+# success. git-pullback-main.sh reports the real result; a failure here
+# is loud. The merge itself still succeeded — the ticket is done — so a
+# pullback failure warns instead of failing the side-effect (exit stays
+# 0), but it can never silently claim an update that didn't happen.
+if PULLBACK_OUT=$(bash "$SKILL_DIR/lib/tools/git-pullback-main.sh" "$PROJECT_ROOT" 2>&1); then
+  echo "gh-pr-merge: PR #$PR_NUM merged; $PULLBACK_OUT"
+else
+  PULLBACK_RC=$?
+  echo "gh-pr-merge: PR #$PR_NUM merged on GitHub, but local main NOT updated (rc=$PULLBACK_RC):" >&2
+  printf '%s\n' "$PULLBACK_OUT" >&2
+  echo "gh-pr-merge: the Git page lags github.com until main is reconciled" >&2
+fi

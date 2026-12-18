@@ -3814,3 +3814,115 @@ class TestMergerUnmergedDoneGuard:
             f"reason not surfaced: {r.stdout!r}"
         # And the fixture must never have touched the network: the insteadOf
         # rewrite points every remote op at the local bare repo.
+
+
+class TestGitPullbackMain:
+    """git-pullback-main.sh — the truthful post-merge pullback.
+
+    2026-12-18 field (hive-test): gh-pr-merge.sh's pullback was three
+    `|| true`s with swallowed output and an unconditional "local main
+    updated" echo; PRs #8/#2 merged on GitHub while local main stayed
+    9 commits behind (untracked-file merge refusals in the root
+    checkout) and the Git page showed frozen history for hours."""
+
+    def _git(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=str(cwd),
+                              capture_output=True, text=True, timeout=30)
+
+    def _setup(self, tmp_path):
+        origin = tmp_path / "origin.git"
+        r = subprocess.run(["git", "init", "-b", "main", "--bare", str(origin)],
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        seed = tmp_path / "seed"
+        seed.mkdir()
+        for args in (["init", "-b", "main"], ["config", "user.email", "t@t.local"],
+                     ["config", "user.name", "T"]):
+            assert self._git(seed, *args).returncode == 0
+        (seed / "a.txt").write_text("a\n")
+        assert self._git(seed, "add", "-A").returncode == 0
+        assert self._git(seed, "commit", "-m", "init").returncode == 0
+        assert self._git(seed, "remote", "add", "origin", str(origin)).returncode == 0
+        assert self._git(seed, "push", "-u", "origin", "main").returncode == 0
+        clone = tmp_path / "clone"
+        assert subprocess.run(["git", "clone", str(origin), str(clone)],
+                              capture_output=True, text=True, timeout=30).returncode == 0
+        other = tmp_path / "other"
+        assert subprocess.run(["git", "clone", str(origin), str(other)],
+                              capture_output=True, text=True, timeout=30).returncode == 0
+        # Clones do NOT inherit the seed's user identity — commits in the
+        # clone/other legs need their own (a missing identity makes every
+        # commit fail and the test fail for the wrong reason).
+        for d in (clone, other):
+            assert self._git(d, "config", "user.email", "t@t.local").returncode == 0
+            assert self._git(d, "config", "user.name", "T").returncode == 0
+        return origin, clone, other
+
+    def _advance_origin(self, other, rel, content, msg):
+        p = other / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+        assert self._git(other, "add", "-A").returncode == 0
+        assert self._git(other, "commit", "-m", msg).returncode == 0
+        assert self._git(other, "push", "origin", "main").returncode == 0
+
+    def _run(self, repo):
+        script = Path(__file__).resolve().parent.parent / SCRIPTS_DIR / "git-pullback-main.sh"
+        return subprocess.run(["bash", str(script), str(repo)],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_ff_pullback_updates_main(self, tmp_path):
+        _o, clone, other = self._setup(tmp_path)
+        self._advance_origin(other, "b.txt", "b\n", "second")
+        r = self._run(clone)
+        assert r.returncode == 0, r.stdout + r.stderr
+        log = self._git(clone, "log", "--oneline", "-1", "main")
+        assert "second" in log.stdout, log.stdout
+
+    def test_already_current_is_zero(self, tmp_path):
+        _o, clone, _other = self._setup(tmp_path)
+        r = self._run(clone)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "already up to date" in r.stdout, r.stdout
+
+    def test_untracked_conflict_moved_aside_and_ff_lands(self, tmp_path):
+        _o, clone, other = self._setup(tmp_path)
+        self._advance_origin(other, "marketing/gtm.md", "origin version\n", "adds gtm")
+        # The field blocker: an untracked local copy of a path origin
+        # wants to write — the merge refuses, and the old pullback
+        # swallowed the refusal.
+        (clone / "marketing").mkdir()
+        (clone / "marketing" / "gtm.md").write_text("local untracked version\n")
+        r = self._run(clone)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "moved untracked" in r.stdout, r.stdout
+        ls = self._git(clone, "ls-files", "marketing/gtm.md")
+        assert "marketing/gtm.md" in ls.stdout
+        assert (clone / "marketing" / "gtm.md").read_text() == "origin version\n"
+        assert "backup" in r.stdout, r.stdout
+
+    def test_diverged_history_exits_3_loudly(self, tmp_path):
+        _o, clone, other = self._setup(tmp_path)
+        self._advance_origin(other, "b.txt", "b\n", "origin side")
+        (clone / "c.txt").write_text("c\n")
+        assert self._git(clone, "add", "-A").returncode == 0
+        assert self._git(clone, "commit", "-m", "local side").returncode == 0
+        r = self._run(clone)
+        assert r.returncode == 3, (r.returncode, r.stdout + r.stderr)
+        assert "FAILED" in (r.stdout + r.stderr)
+
+    def test_no_origin_exits_2(self, tmp_path):
+        repo = tmp_path / "norepo"
+        repo.mkdir()
+        assert self._git(repo, "init", "-b", "main").returncode == 0
+        r = self._run(repo)
+        assert r.returncode == 2, (r.returncode, r.stdout + r.stderr)
+        assert "no origin" in (r.stdout + r.stderr).lower()
+
+    def test_gh_pr_merge_wiring_pins(self):
+        """gh-pr-merge.sh must delegate to the pullback script and never
+        go back to swallowing it."""
+        src = (Path(__file__).resolve().parent.parent / SCRIPTS_DIR / "gh-pr-merge.sh").read_text()
+        assert "git-pullback-main.sh" in src
+        assert "pull --ff-only origin main >/dev/null 2>&1 || true" not in src
+        assert 'echo "gh-pr-merge: PR #$PR_NUM merged; local main updated"' not in src
