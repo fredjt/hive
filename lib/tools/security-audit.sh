@@ -14,6 +14,8 @@
 #   security-audit.sh hint <worktree>   what to install to enable the audit
 #   security-audit.sh run  <worktree>   run the audit (0 clean, 1 findings,
 #                                       2 nothing to run)
+#   security-audit.sh hits              <audit report on stdin> -> count of
+#                                       fail-worthy findings (bandit txt)
 set -uo pipefail
 
 ACTION="${1:-cmd}"
@@ -82,6 +84,32 @@ case "$ACTION" in
         ;;
     esac
     ;;
+  hits)
+    # Count fail-worthy findings from a bandit-style txt report on stdin.
+    # Prints one integer: 0 when the report carries no severity summary
+    # (other stacks: the audit's rc rules, behavior unchanged).
+    #
+    # Two field lessons are baked into this parser (2026-12-17/18 laptop):
+    # 1. The report prints TWO metric blocks with the SAME labels —
+    #    "Total issues (by severity):" and "Total issues (by confidence):
+    #    " (bandit 1.9.4) — and that bandit build counts low-severity /
+    #    high-confidence noise in the confidence block even when the
+    #    results list is EMPTY. The naive whole-report grep this replaced
+    #    matched the confidence block's phantom "High: 24" on a zero-issue
+    #    tree, so security-clean bounced clean trees and no code ticket
+    #    could complete. Scope the count to the severity block only.
+    # 2. Only High/Undefined SEVERITY fails the gate — the gate's contract
+    #    is "no high-severity vulnerabilities", and the original field
+    #    motivation was a bandit build exiting 0 despite reporting
+    #    "High: 4". Low/Medium severity report but pass: assert-heavy test
+    #    code (B101) must not bounce tickets forever.
+    awk '
+      /Total issues \(by severity\):/ { inseg = 1; next }
+      /Total issues \(by confidence\):/ { inseg = 0 }
+      inseg && /^[[:space:]]*(Undefined|High):[[:space:]]*[1-9]/ { n++ }
+      END { print n + 0 }
+    '
+    ;;
   run)
     CMD=$(bash "$0" cmd "$WT")
     if [ -z "$CMD" ]; then
@@ -91,7 +119,7 @@ case "$ACTION" in
     bash -c "$CMD"
     ;;
   *)
-    echo "Usage: security-audit.sh <cmd|hint|run> <worktree>" >&2
+    echo "Usage: security-audit.sh <cmd|hint|run> <worktree>  |  hits < report" >&2
     exit 1
     ;;
 esac

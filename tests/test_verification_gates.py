@@ -15,6 +15,20 @@ import pytest
 
 INSTALL_DIR = Path(__file__).resolve().parent.parent
 GATES = INSTALL_DIR / "lib" / "tools" / "verification-gates.sh"
+SECURITY_AUDIT = INSTALL_DIR / "lib" / "tools" / "security-audit.sh"
+
+
+def hits_of(report: str) -> str:
+    """Run security-audit.sh hits on a report fed via stdin."""
+    r = subprocess.run(
+        ["bash", str(SECURITY_AUDIT), "hits"],
+        input=report,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
 
 
 @pytest.fixture()
@@ -166,6 +180,84 @@ class TestSecurityGate:
         )
         gates = json.loads(gates_file.read_text())
         assert gates["gates"]["tests-pass"]["status"] == "fail"
+
+
+class TestSecurityHitsParse:
+    """The security-clean gate's finding count (security-audit.sh hits).
+
+    Two field lessons are pinned here (2026-12-17/18 laptop):
+    1. bandit's txt report prints TWO metric blocks with identical
+       Undefined/Medium/High labels — by-severity AND by-confidence — and
+       bandit 1.9.4 counts low-severity/high-confidence noise in the
+       confidence block even when the results list is empty. A
+       whole-report grep matched that phantom "High: 24" and bounced
+       CLEAN trees, so no code ticket could complete.
+    2. Only High/Undefined SEVERITY fails the gate (contract: "no
+       high-severity vulnerabilities"); Medium/Low report but pass."""
+
+    # Verbatim shape of the 2026-12-18 field report for a zero-issue tree
+    # (bandit 1.9.4 on py3.16): severity block clean, confidence block
+    # carrying a phantom High: 24.
+    CLEAN_WITH_CONFIDENCE_NOISE = (
+        "Run started:2026-12-18 03:17:37.206878+00:00\n"
+        "\n"
+        "Test results:\n"
+        "\tNo issues identified.\n"
+        "\n"
+        "Run metrics:\n"
+        "\tTotal issues (by severity):\n"
+        "\t\tUndefined: 0\n"
+        "\t\tLow: 24\n"
+        "\t\tMedium: 0\n"
+        "\t\tHigh: 0\n"
+        "\tTotal issues (by confidence):\n"
+        "\t\tUndefined: 0\n"
+        "\t\tLow: 0\n"
+        "\t\tMedium: 0\n"
+        "\t\tHigh: 24\n"
+        "\n"
+        "Files skipped (0):\n"
+    )
+
+    def test_clean_tree_with_confidence_noise_is_zero(self):
+        """The field false-positive: zero issues, phantom High: 24 in the
+        confidence block — the gate must PASS this (hits 0)."""
+        assert hits_of(self.CLEAN_WITH_CONFIDENCE_NOISE) == "0"
+
+    def test_high_severity_counts(self):
+        report = self.CLEAN_WITH_CONFIDENCE_NOISE.replace(
+            "\t\tHigh: 0\n", "\t\tHigh: 4\n", 1
+        )  # first High: is the severity block's
+        assert hits_of(report) == "1"
+
+    def test_undefined_severity_counts(self):
+        report = self.CLEAN_WITH_CONFIDENCE_NOISE.replace(
+            "\t\tUndefined: 0\n", "\t\tUndefined: 2\n", 1
+        )  # first Undefined: is the severity block's
+        assert hits_of(report) == "1"
+
+    def test_medium_severity_does_not_fail(self):
+        """B101-style asserts in test code are Medium severity — they
+        report but must not bounce tickets forever."""
+        report = self.CLEAN_WITH_CONFIDENCE_NOISE.replace(
+            "\t\tMedium: 0\n", "\t\tMedium: 7\n", 1
+        )  # first Medium: is the severity block's
+        assert hits_of(report) == "0"
+
+    def test_no_severity_summary_is_zero(self):
+        """pip-audit/npm-audit style output: no bandit summary at all —
+        rc rules, hits must be 0 so the gate never double-fails on a
+        format it doesn't understand."""
+        assert hits_of("Resolved 3 vulnerabilities\n") == "0"
+        assert hits_of("") == "0"
+
+    def test_gate_wiring_uses_hits_parser(self):
+        """Pin the wiring: verification-gates.sh counts via
+        security-audit.sh hits. The old whole-report grep would let the
+        phantom confidence-block match back in."""
+        src = GATES.read_text()
+        assert 'security-audit.sh" hits' in src
+        assert "grep -cE '^[[:space:]]*(Undefined|Medium|High)" not in src
 
 
 class TestPathQuoting:

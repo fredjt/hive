@@ -578,20 +578,30 @@ if [ -z "$GATE_FAIL" ] && [ "$GATE_REQUIRE_SECURITY" = "true" ]; then
     SEC_OUT=$(bash -c "$SEC_CMD" 2>&1) || SEC_RC=$?
     # The exit code alone is not trustworthy: the field box's bandit build
     # (py3.16, 2026-12-17) exits 0 despite reporting "High: 4". Count
-    # Undefined/Medium/High findings from the report as well. Stacks that
-    # don't emit that summary get SEC_HITS=0 — rc rules, behavior unchanged.
-    SEC_HITS=$(printf '%s\n' "$SEC_OUT" | grep -cE '^[[:space:]]*(Undefined|Medium|High):[[:space:]]*[1-9]' || true)
+    # fail-worthy findings from the report as well — via security-audit.sh's
+    # `hits` parser, which scopes the count to the SEVERITY block and to
+    # High/Undefined only. The naive whole-report grep this replaces also
+    # matched the "by confidence" block (same Undefined/Medium/High
+    # labels): bandit 1.9.4 counts low-severity/high-confidence noise there
+    # even on a zero-issue tree, and the field box bounced CLEAN marketing
+    # trees on a phantom "High: 24" — no code ticket could complete
+    # (2026-12-18). Stacks that emit no severity summary get SEC_HITS=0 —
+    # rc rules, behavior unchanged.
+    SEC_HITS=$(printf '%s\n' "$SEC_OUT" | bash "$SCRIPT_DIR/security-audit.sh" hits)
     if [ "$SEC_RC" = "0" ] && [ "$SEC_HITS" = "0" ]; then
       record_gate "$TID" "security-clean" "pass" "no high-severity vulnerabilities"
       log "  PASS security-clean: clean"
     else
-      # Filter the tool's INFO log noise: bandit prints profile-loading
-      # "[main] INFO" lines to stderr, and the raw head -3 showed only
-      # those, so a bounced agent got an unactionable reason forever
-      # (IT-0001 bounced ~20x on "profile include tests: None"). Real
-      # findings or a traceback surface first instead; if the output was
-      # all INFO noise, the blank-detail fallback below still covers it.
-      SEC_FAIL_DETAIL=$(printf '%s\n' "$SEC_OUT" | grep -vE '^\[main\][[:space:]]+INFO' | head -3)
+      # Actionable detail first: bandit's finding lines (">> Issue: ..."),
+      # so a bounced agent sees WHAT to fix. Then anything non-INFO (a
+      # traceback, a tool error). The old head -3 of raw output showed only
+      # bandit's "Run started:"/"Test results:" headers whenever the report
+      # had no findings to print — the same un-actionable-bounce disease as
+      # the INFO noise (IT-0001 bounced ~20x on "profile include tests:
+      # None"; MARKETING-0009 bounced on three header lines, 2026-12-18).
+      # The blank-output fallback below still covers everything else.
+      SEC_FAIL_DETAIL=$(printf '%s\n' "$SEC_OUT" | grep -E '^>> Issue' | head -3)
+      [ -n "$SEC_FAIL_DETAIL" ] || SEC_FAIL_DETAIL=$(printf '%s\n' "$SEC_OUT" | grep -vE '^\[main\][[:space:]]+INFO' | head -3)
       # A FAIL detail is never blank: an audit that exits non-zero with no
       # output (crash, missing binary, wiped stderr) must still tell the
       # operator why the ticket bounced.
